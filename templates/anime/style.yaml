@@ -1,0 +1,35 @@
+id: anime
+name: Anime Style
+description: Crisp cel-shaded modern anime illustration with vibrant accents and expressive framing.
+art_direction: Modern cinematic anime key visual, dynamic composition, clean inked linework, luminous rim lighting.
+palette:
+  background: ["#1A2138", "#2B3A67", "#4A5899"]
+  primary: ["#FF5E5B", "#FFB400", "#00CECB"]
+  accent: ["#FFFFFF", "#FFE66D"]
+  ink: "#0F1222"
+linework: Clean crisp variable-weight ink outlines, expressive eyes and hair strands.
+shading: Two-tone cel shading with sharp shadow terminators and subtle soft bounce light.
+lighting: Dramatic rim light, bloom highlights, atmospheric light shafts on climax shots.
+texture: Subtle film grain and clean digital cel finish.
+composition: Dynamic rule-of-thirds, dramatic low angles for action, tight expressive close-ups for dialogue.
+character_rendering: Sharp expressive anime features, consistent hair silhouettes, vivid eye highlights.
+background_rendering: Painterly layered skies, depth-of-field bokeh, architectural clarity.
+camera_preferences:
+  dialogue: slow_push_in
+  suspense: slow_zoom_in
+  action: whip_pan_zoom
+  emotional: gentle_drift_hold
+  establishing: parallax_pan
+transition_preferences:
+  default: crossfade
+  action: flash_cut
+  cold_open: flash_rewind
+prompt_modifiers:
+  positive: "modern anime illustration, crisp cel shading, expressive linework, dramatic rim lighting, high detail, masterpiece key visual"
+  negative: "3d render, photorealistic, blurry, low quality, deformed anatomy, extra limbs, watermark, text"
+post_process:
+  grain: 6
+  contrast: 1.08
+  saturation: 1.20
+  halftone: false
+  vignette: 0.25

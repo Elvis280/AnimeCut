@@ -1,0 +1,31 @@
+# Local Model Registry — NO cloud APIs or external inference allowed
+llm:
+  provider: ollama
+  base_url: http://localhost:11434
+  default_model: qwen2.5:7b
+  fast_model: phi3:latest
+  timeout_sec: 120
+
+image_generation:
+  default_backend: procedural   # diffusers | procedural (explicit; never silent cloud fallback)
+  diffusers:
+    # Local directory or Hugging Face ID cached offline under models/
+    model_path: models/sd15_local
+    torch_dtype: float16
+    resolution: [512, 768]
+    num_inference_steps: 24
+    guidance_scale: 7.5
+    max_batch_size: 1
+    cpu_offload: true
+    attention_slicing: true
+    use_ip_adapter: false       # Optional; enable only after verifying VRAM headroom
+    ip_adapter_path: models/ip_adapter
+
+tts:
+  default_backend: auto         # piper | sapi | silence
+  piper:
+    binary: piper
+    models_dir: models/piper
+  sapi:
+    enabled: true               # Built-in Windows offline Speech.Synthesis
+    rate: 0

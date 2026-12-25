@@ -1,0 +1,35 @@
+id: graphic_noir
+name: Graphic Noir
+description: High-contrast monochrome ink illustration inspired by classic noir graphic novels with selective crimson accents.
+art_direction: Stark black-and-white graphic novel noir, heavy chiaroscuro shadows, sharp diagonal rain and light beams.
+palette:
+  background: ["#0D0D10", "#1E1E24", "#3A3A44"]
+  primary: ["#F2F2F5", "#9B9BA8", "#D91E36"]
+  accent: ["#D91E36", "#FFFFFF"]
+  ink: "#050507"
+linework: Bold angular brush ink strokes, deep solid blacks, cross-hatched shadow planes.
+shading: Stark high-contrast chiaroscuro, minimal midtones, dramatic negative space.
+lighting: Hard venetian-blind shafts, single overhead streetlamps, backlit silhouettes.
+texture: Heavy paper grain, subtle distressed ink speckle, optional fine halftone shadows.
+composition: Tilted Dutch angles, towering silhouettes, deep framing doorways and shadows.
+character_rendering: Sculpted angular faces, dramatic eye glints, sharp coat/collar silhouettes.
+background_rendering: Simplified geometric shadows, moody wet reflections, minimal clutter.
+camera_preferences:
+  dialogue: subtle_hold
+  suspense: slow_creep_zoom
+  action: impact_shake_cut
+  emotional: slow_pull_out
+  establishing: slow_pan_shadow
+transition_preferences:
+  default: hard_cut
+  action: white_flash
+  cold_open: shutter_flash
+prompt_modifiers:
+  positive: "graphic noir comic panel, high contrast black and white ink, heavy shadows, selective crimson accent, crosshatching, gritty pulp novel"
+  negative: "pastel, cheerful, soft watercolor, low contrast, blurry, deformed, watermark, text"
+post_process:
+  grain: 14
+  contrast: 1.45
+  saturation: 0.15
+  halftone: true
+  vignette: 0.55
