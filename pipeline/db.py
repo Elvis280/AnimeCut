@@ -54,6 +54,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 duration_sec    REAL NOT NULL,
                 audio_rms       REAL DEFAULT 0.0,
                 brightness      REAL DEFAULT 0.0,
+                motion_score    REAL DEFAULT 0.0,
                 cut_score       REAL DEFAULT 0.0,
                 tag             TEXT DEFAULT 'normal',
                 keyframe_path   TEXT,
@@ -90,6 +91,22 @@ def init_db(db_path: Path = DB_PATH) -> None:
             );
             """
         )
+        # Idempotent migration for existing DBs created before motion_score existed
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(scenes)").fetchall()}
+        if "motion_score" not in cols:
+            conn.execute("ALTER TABLE scenes ADD COLUMN motion_score REAL DEFAULT 0.0")
+
+
+def resolve_episode_source(ep: dict[str, Any]) -> str:
+    """Resolve an episode's playable video path safely: source_path first, then archived_path."""
+    for key in ("source_path", "archived_path"):
+        val = ep.get(key)
+        if val and Path(val).exists():
+            return str(val)
+    raise FileNotFoundError(
+        f"Episode #{ep.get('id')} video missing (checked source_path={ep.get('source_path')!r}, "
+        f"archived_path={ep.get('archived_path')!r})"
+    )
 
 
 def log_job(stage: str, status: str, message: str = "", episode_id: int | None = None) -> None:
@@ -173,8 +190,8 @@ def replace_scenes(episode_id: int, scenes: list[dict[str, Any]]) -> None:
             """
             INSERT INTO scenes (
                 episode_id, scene_index, start_sec, end_sec, duration_sec,
-                audio_rms, brightness, cut_score, tag, keyframe_path, transcript, description
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                audio_rms, brightness, motion_score, cut_score, tag, keyframe_path, transcript, description
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 (
@@ -185,6 +202,7 @@ def replace_scenes(episode_id: int, scenes: list[dict[str, Any]]) -> None:
                     s["duration_sec"],
                     s.get("audio_rms", 0.0),
                     s.get("brightness", 0.0),
+                    s.get("motion_score", 0.0),
                     s.get("cut_score", 0.0),
                     s.get("tag", "normal"),
                     s.get("keyframe_path"),

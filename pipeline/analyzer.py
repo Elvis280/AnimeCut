@@ -1,5 +1,6 @@
-"""Automated episode analysis: scene boundaries, audio RMS, brightness, tagging, keyframe cache."""
+"""Automated episode analysis: scene cuts, audio RMS, motion score, optional Whisper & Ollama vision."""
 
+import base64
 import re
 import subprocess
 import tempfile
@@ -7,6 +8,7 @@ import wave
 from pathlib import Path
 
 import cv2
+import httpx
 import numpy as np
 
 from . import db
@@ -17,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import reel_engine as eng
 
 logger = get_logger("analyzer")
+OLLAMA_URL = "http://localhost:11434"
 
 
 def detect_scene_cuts(video_path: str, threshold: float = 0.30, max_cuts: int = 500) -> list[tuple[float, float]]:
@@ -66,24 +69,98 @@ def compute_audio_envelope(video_path: str, bin_sec: float = 0.5) -> tuple[np.nd
         Path(wav_path).unlink(missing_ok=True)
 
 
-def _sample_keyframe_and_brightness(cap: cv2.VideoCapture, t_sec: float, save_path: Path | None) -> float:
-    cap.set(cv2.CAP_PROP_POS_MSEC, t_sec * 1000.0)
-    ok, frame = cap.read()
-    if not ok or frame is None:
-        return 0.0
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    brightness = float(np.mean(gray))
-    if save_path is not None:
-        h, w = frame.shape[:2]
+def _sample_scene_visuals(
+    cap: cv2.VideoCapture, start_s: float, end_s: float, save_path: Path | None
+) -> tuple[float, float]:
+    """Return (brightness, motion_score) by sampling 3 frames inside [start_s, end_s]."""
+    dur = max(0.1, end_s - start_s)
+    times = [start_s + dur * 0.2, start_s + dur * 0.5, start_s + dur * 0.8]
+    grays = []
+    mid_frame = None
+    for i, t_sec in enumerate(times):
+        cap.set(cv2.CAP_PROP_POS_MSEC, t_sec * 1000.0)
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            continue
+        small = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
+        grays.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+        if i == 1 or mid_frame is None:
+            mid_frame = frame
+
+    if not grays:
+        return 0.0, 0.0
+    brightness = float(np.mean(grays[len(grays) // 2]))
+    diffs = [float(np.mean(cv2.absdiff(grays[i], grays[i + 1]))) for i in range(len(grays) - 1)]
+    motion_score = float(np.mean(diffs)) if diffs else 0.0
+
+    if save_path is not None and mid_frame is not None:
+        h, w = mid_frame.shape[:2]
         tw = 320
         th = max(1, int(h * (tw / max(1, w))))
-        thumb = cv2.resize(frame, (tw, th), interpolation=cv2.INTER_AREA)
+        thumb = cv2.resize(mid_frame, (tw, th), interpolation=cv2.INTER_AREA)
         cv2.imwrite(str(save_path), thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-    return brightness
+    return brightness, motion_score
 
 
-def analyze_episode(episode_id: int, scene_threshold: float = 0.30, force: bool = False) -> dict:
-    """Analyze a registered episode once and cache all scene metadata & keyframes in SQLite."""
+def _transcribe_full_episode(video_path: str, model_name: str = "tiny") -> list[dict]:
+    """Run Whisper across the full episode and return timestamped segments."""
+    import whisper
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+        wav_path = tf.name
+    try:
+        subprocess.run(
+            [eng.FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+             "-i", video_path, "-vn", "-ac", "1", "-ar", "16000", wav_path],
+            check=True,
+        )
+        model = whisper.load_model(model_name)
+        res = model.transcribe(wav_path, fp16=False)
+        return res.get("segments", [])
+    finally:
+        Path(wav_path).unlink(missing_ok=True)
+
+
+def _describe_keyframe_vision(image_path: Path, vision_model: str) -> str:
+    """Ask a local Ollama vision model (e.g. qwen2.5vl:3b) to describe a scene keyframe."""
+    img_b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
+    r = httpx.post(
+        f"{OLLAMA_URL}/api/generate",
+        json={
+            "model": vision_model,
+            "prompt": "Describe this anime frame in 1 short sentence: characters, action, effects, mood.",
+            "images": [img_b64],
+            "stream": False,
+        },
+        timeout=90.0,
+    )
+    r.raise_for_status()
+    return r.json().get("response", "").strip()[:240]
+
+
+def detect_vision_model() -> str | None:
+    """Auto-detect an installed Ollama vision model if present."""
+    try:
+        r = httpx.get(f"{OLLAMA_URL}/api/tags", timeout=5.0)
+        r.raise_for_status()
+        for m in r.json().get("models", []):
+            name = m.get("name", "").lower()
+            if any(k in name for k in ("vl", "llava", "vision", "gemma3", "minicpm")):
+                return m["name"]
+    except Exception:
+        pass
+    return None
+
+
+def analyze_episode(
+    episode_id: int,
+    scene_threshold: float = 0.30,
+    force: bool = False,
+    with_whisper: bool = False,
+    whisper_model: str = "tiny",
+    with_vision: bool = False,
+    vision_model: str | None = None,
+) -> dict:
+    """Analyze an episode once and cache scene metadata, motion, optional transcript & vision descriptions."""
     db.init_db()
     eps = [e for e in db.list_episodes() if e["id"] == episode_id]
     if not eps:
@@ -94,12 +171,12 @@ def analyze_episode(episode_id: int, scene_threshold: float = 0.30, force: bool 
         logger.info("Episode #%d already analyzed — skipping (use force=True to re-run).", episode_id)
         return {"episode_id": episode_id, "skipped": True, "scenes": len(db.get_scenes(episode_id))}
 
-    video_path = ep["source_path"]
-    if not Path(video_path).exists():
-        msg = f"Source file missing: {video_path}"
-        db.update_episode_status(episode_id, "error", error_message=msg)
-        db.log_job("analyze", "error", msg, episode_id=episode_id)
-        raise FileNotFoundError(msg)
+    try:
+        video_path = db.resolve_episode_source(ep)
+    except FileNotFoundError as exc:
+        db.update_episode_status(episode_id, "error", error_message=str(exc))
+        db.log_job("analyze", "error", str(exc), episode_id=episode_id)
+        raise
 
     try:
         db.update_episode_status(episode_id, "analyzing")
@@ -109,23 +186,27 @@ def analyze_episode(episode_id: int, scene_threshold: float = 0.30, force: bool 
         cuts = detect_scene_cuts(video_path, threshold=scene_threshold)
         rms_env, bin_sec = compute_audio_envelope(video_path) if ep["has_audio"] else (np.zeros(1), 0.5)
 
-        # Build clean non-overlapping scenes (merge micro-cuts < 0.8s)
+        segments = []
+        if with_whisper and ep["has_audio"]:
+            logger.info("Running Whisper (%s) on episode #%d...", whisper_model, episode_id)
+            segments = _transcribe_full_episode(video_path, model_name=whisper_model)
+
+        active_vision = vision_model or (detect_vision_model() if with_vision else None)
+        if with_vision and not active_vision:
+            logger.warning("No local Ollama vision model detected (e.g. qwen2.5vl:3b). Skipping visual captions.")
+
+        # Merge micro-cuts < 0.8s
         boundaries: list[tuple[float, float]] = [(0.0, 0.0)]
         for ts, score in cuts:
             if ts - boundaries[-1][0] >= 0.8 and ts < dur - 0.5:
                 boundaries.append((ts, score))
         boundaries.append((dur, 0.0))
 
-        # Thresholds for simple heuristic tagging (upgraded later by vision/LLM)
-        p75 = float(np.percentile(rms_env, 75)) if len(rms_env) > 0 else 0.1
-        p35 = float(np.percentile(rms_env, 35)) if len(rms_env) > 0 else 0.03
-
         kf_dir = KEYFRAMES_DIR / f"ep_{episode_id}"
         kf_dir.mkdir(parents=True, exist_ok=True)
         cap = cv2.VideoCapture(video_path)
 
-        scenes = []
-        # Save keyframes for up to 60 evenly distributed or high-energy scenes
+        raw_scenes = []
         step_kf = max(1, (len(boundaries) - 1) // 60)
 
         for idx in range(len(boundaries) - 1):
@@ -137,42 +218,78 @@ def analyze_episode(episode_id: int, scene_threshold: float = 0.30, force: bool 
             b1 = max(b0 + 1, min(len(rms_env), int(end_s / bin_sec) + 1))
             avg_rms = float(np.mean(rms_env[b0:b1])) if len(rms_env) else 0.0
 
-            if avg_rms >= p75 and sdur <= 4.5:
-                tag = "action"
-            elif avg_rms >= p75:
-                tag = "climax"
-            elif avg_rms <= p35 and sdur >= 3.0:
-                tag = "calm"
-            else:
-                tag = "dialogue"
-
-            mid_s = (start_s + end_s) * 0.5
-            save_kf = (idx % step_kf == 0) or (tag in ("action", "climax") and idx % 2 == 0)
+            save_kf = (idx % step_kf == 0)
             kf_path = kf_dir / f"scene_{idx:04d}.jpg" if save_kf else None
-            brightness = _sample_keyframe_and_brightness(cap, mid_s, kf_path)
+            brightness, motion_score = _sample_scene_visuals(cap, start_s, end_s, kf_path)
 
-            scenes.append({
+            # Match overlapping Whisper transcript lines to this scene
+            tr_lines = [
+                seg["text"].strip()
+                for seg in segments
+                if seg.get("end", 0) > start_s and seg.get("start", 0) < end_s and seg.get("text", "").strip()
+            ]
+            transcript = " ".join(tr_lines)[:400] if tr_lines else None
+
+            raw_scenes.append({
                 "scene_index": idx,
                 "start_sec": round(start_s, 3),
                 "end_sec": round(end_s, 3),
                 "duration_sec": sdur,
                 "audio_rms": round(avg_rms, 4),
                 "brightness": round(brightness, 2),
+                "motion_score": round(motion_score, 2),
                 "cut_score": round(cut_score, 3),
-                "tag": tag,
                 "keyframe_path": str(kf_path) if kf_path and kf_path.exists() else None,
-                "transcript": None,
-                "description": f"{tag} scene ({sdur:.1f}s, rms={avg_rms:.3f}, luma={brightness:.0f})",
+                "transcript": transcript,
             })
 
         cap.release()
+
+        # Combined multi-feature tagging (motion + audio + pacing + speech)
+        rms_p70 = float(np.percentile([s["audio_rms"] for s in raw_scenes], 70)) if raw_scenes else 0.1
+        mot_p70 = float(np.percentile([s["motion_score"] for s in raw_scenes], 70)) if raw_scenes else 15.0
+        mot_p40 = float(np.percentile([s["motion_score"] for s in raw_scenes], 40)) if raw_scenes else 6.0
+
+        scenes = []
+        for s in raw_scenes:
+            high_motion = s["motion_score"] >= mot_p70
+            high_audio = s["audio_rms"] >= rms_p70
+            has_speech = bool(s["transcript"])
+
+            if high_motion and high_audio:
+                tag = "action" if s["duration_sec"] <= 5.0 else "climax"
+            elif high_motion and not has_speech:
+                tag = "action"
+            elif high_audio and has_speech and s["motion_score"] < mot_p70:
+                tag = "dialogue_intense"
+            elif s["motion_score"] < mot_p40 and not high_audio:
+                tag = "calm"
+            else:
+                tag = "dialogue"
+
+            desc = None
+            if active_vision and s["keyframe_path"]:
+                try:
+                    desc = _describe_keyframe_vision(Path(s["keyframe_path"]), active_vision)
+                except Exception as exc:
+                    logger.warning("Vision caption failed for scene %d: %s", s["scene_index"], exc)
+            if not desc:
+                desc = f"{tag} scene ({s['duration_sec']:.1f}s, mot={s['motion_score']:.1f}, rms={s['audio_rms']:.3f}, luma={s['brightness']:.0f})"
+
+            s["tag"] = tag
+            s["description"] = desc
+            scenes.append(s)
+
         db.replace_scenes(episode_id, scenes)
         db.update_episode_status(episode_id, "analyzed", analyzed=True)
         n_action = sum(1 for s in scenes if s["tag"] in ("action", "climax"))
-        msg = f"Indexed {len(scenes)} scenes ({n_action} action/climax)"
+        msg = f"Indexed {len(scenes)} scenes ({n_action} action/climax, whisper={with_whisper}, vision={bool(active_vision)})"
         db.log_job("analyze", "ok", msg, episode_id=episode_id)
         logger.info("Episode #%d done: %s", episode_id, msg)
-        return {"episode_id": episode_id, "skipped": False, "scenes": len(scenes), "action_scenes": n_action}
+        return {
+            "episode_id": episode_id, "skipped": False, "scenes": len(scenes),
+            "action_scenes": n_action, "whisper": with_whisper, "vision": bool(active_vision),
+        }
     except Exception as exc:
         db.update_episode_status(episode_id, "error", error_message=str(exc))
         db.log_job("analyze", "error", str(exc), episode_id=episode_id)

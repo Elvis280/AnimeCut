@@ -67,7 +67,12 @@ def _pick_top_action_clips(scenes: list[dict[str, Any]], n_clips: int, episode_d
 
     ranked = sorted(
         pool,
-        key=lambda s: (1.0 if s["tag"] in ("action", "climax") else 0.0, s["audio_rms"], s["cut_score"]),
+        key=lambda s: (
+            1.0 if s["tag"] in ("action", "climax") else 0.0,
+            s.get("motion_score", 0.0),
+            s["audio_rms"],
+            s["cut_score"],
+        ),
         reverse=True,
     )
     chosen: list[dict[str, Any]] = []
@@ -192,9 +197,10 @@ def generate_episode_reels(
         )
         entry: dict[str, Any] = {"category": cat, "output_path": str(out_path), "rendered": False, "plan": plan}
         if render:
+            src_video = db.resolve_episode_source(ep)
             logger.info("Rendering episode #%d [%s] -> %s", episode_id, cat, out_path)
             eng.render_reel(
-                video_path=ep["source_path"],
+                video_path=src_video,
                 plan=plan,
                 out_path=str(out_path),
                 music_path=music_path,

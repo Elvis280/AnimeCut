@@ -741,3 +741,205 @@ def render_reel(
         return out_path
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def render_cross_episode_reel(
+    clips: list[dict],
+    out_path: str,
+    title_text: str = "CROSSOVER EDIT",
+    end_card: str = "ANIMECUT",
+    beat_sec: float = 0.55,
+    end_card_sec: float = 1.3,
+    music_path: str | None = None,
+    width: int = 1080,
+    height: int = 1920,
+    fps: int = 60,
+    use_nvenc: bool = True,
+    crop_bottom_pct: int = 23,
+    progress_cb=None,
+) -> str:
+    """Render a multi-source montage stitching validated clips from multiple episodes."""
+    if not clips:
+        raise ValueError("No valid clips supplied for cross-episode render.")
+
+    beat_frames = max(1, int(round(beat_sec * fps)))
+    n_clips = len(clips)
+    montage_dur = n_clips * beat_sec
+    total_dur = montage_dur + end_card_sec
+    panel_h = min(height, width)
+    panel_y = max(0, (height - panel_h) // 2 - (40 if height > width + 200 else 0))
+
+    font_card = _load_font(["impact.ttf", "arialbi.ttf", "segoeuib.ttf"], 112)
+    font_small = _load_font(["segoeuib.ttf", "arialbd.ttf"], 34)
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="xep_build_"))
+    try:
+        if progress_cb:
+            progress_cb(0.05, "Preparing cross-episode audio...")
+        music_wav = str(tmp_dir / "music.wav")
+        if music_path and os.path.exists(music_path):
+            subprocess.run(
+                [FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+                 "-i", music_path, "-t", f"{total_dur:.2f}", "-ar", "44100", "-ac", "2", music_wav],
+                check=True,
+            )
+        else:
+            # Synthesize straight into the beat drop (short 0.05s lead-in)
+            _synthesize_phonk(music_wav, 0.05, beat_sec, n_clips, end_card_sec)
+
+        mixed_wav = str(tmp_dir / "mixed.wav")
+        subprocess.run(
+            [FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+             "-i", music_wav, "-af", f"atrim=0:{total_dur:.2f},loudnorm=I=-10.5:TP=-0.8:LRA=11",
+             "-ar", "44100", "-ac", "2", mixed_wav],
+            check=True,
+        )
+
+        def read_clip(video_path: str, src_start: float, dur: float):
+            cap = cv2.VideoCapture(video_path)
+            sfps = cap.get(cv2.CAP_PROP_FPS) or 23.976
+            cap.set(cv2.CAP_PROP_POS_MSEC, src_start * 1000.0)
+            need = int(math.ceil(dur * sfps)) + 2
+            frs = []
+            for _ in range(need):
+                ok, fr = cap.read()
+                if not ok:
+                    break
+                frs.append(fr)
+            cap.release()
+            if not frs:
+                raise RuntimeError(f"Could not read frames from {video_path} @ {src_start}s")
+            return frs, sfps
+
+        def compose(frame_bgr, zoom=1.0, dx=0, dy=0):
+            fh, fw = frame_bgr.shape[:2]
+            top, bot = int(fh * 0.13), int(fh * 0.87)
+            if frame_bgr[:top].mean() < 18 and frame_bgr[bot:].mean() < 18:
+                clean = frame_bgr[top:bot, :]
+            else:
+                clean = frame_bgr[:int(fh * (1.0 - crop_bottom_pct / 100.0)), :]
+            ch, cw = clean.shape[:2]
+            if height > panel_h + 20:
+                bg_small = cv2.resize(clean, (135, 240), interpolation=cv2.INTER_LINEAR)
+                bg_small = cv2.GaussianBlur(bg_small, (0, 0), sigmaX=5)
+                canvas = (cv2.resize(bg_small, (width, height), interpolation=cv2.INTER_LINEAR).astype(np.float32) * 0.30).astype(np.uint8)
+            else:
+                canvas = np.zeros((height, width, 3), dtype=np.uint8)
+            fg_scale = max(width / cw, panel_h / ch) * zoom
+            nw, nh = int(cw * fg_scale), int(ch * fg_scale)
+            fg = cv2.resize(clean, (nw, nh), interpolation=cv2.INTER_LINEAR)
+            fx = max(0, min(nw - width, (nw - width) // 2 + int(dx)))
+            fy = max(0, min(nh - panel_h, (nh - panel_h) // 2 + int(dy)))
+            canvas[panel_y:panel_y + panel_h, 0:width] = fg[fy:fy + panel_h, fx:fx + width]
+            if height > panel_h + 20:
+                cv2.line(canvas, (0, panel_y), (width, panel_y), (60, 60, 80), 2)
+                cv2.line(canvas, (0, panel_y + panel_h), (width, panel_y + panel_h), (60, 60, 80), 2)
+            return canvas
+
+        if progress_cb:
+            progress_cb(0.12, f"Loading {n_clips} clips across episodes...")
+        clip_sets = [read_clip(c["video_path"], float(c["start_sec"]), beat_sec + 0.15) for c in clips]
+
+        wm_img = Image.new("RGBA", (520, 70), (0, 0, 0, 0))
+        wm_txt = title_text.upper()[:28]
+        wb = ImageDraw.Draw(wm_img).textbbox((0, 0), wm_txt, font=font_small)
+        ImageDraw.Draw(wm_img).text(((520 - (wb[2] - wb[0])) // 2, 18), wm_txt, font=font_small, fill=(255, 255, 255, 160))
+        wm_rgba = np.array(wm_img)
+
+        nvenc_ok = use_nvenc and check_nvenc()
+        vcodec_args = (
+            ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20"]
+            if nvenc_ok
+            else ["-c:v", "libx264", "-preset", "medium", "-crf", "18"]
+        )
+        cmd = [
+            FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "rawvideo", "-vcodec", "rawvideo",
+            "-s", f"{width}x{height}", "-pix_fmt", "bgr24", "-r", str(fps),
+            "-i", "-", "-i", mixed_wav,
+            *vcodec_args,
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            "-c:a", "aac", "-b:a", "192k", "-shortest", out_path,
+        ]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        lut_bw = np.clip(((np.arange(256) - 65.0) * 2.1) + 128.0, 0, 255).astype(np.uint8)
+        rng = np.random.default_rng(13)
+        n3 = int(round(end_card_sec * fps))
+        total_frames = n_clips * beat_frames + n3
+        done = 0
+
+        try:
+            for meta, (cframes, cfps) in zip(clips, clip_sets):
+                is_bw = bool(meta.get("bw", False))
+                for f in range(beat_frames):
+                    src_idx = min(len(cframes) - 1, int((f / fps) * cfps * 1.15))
+                    punch = (1.0 - min(1.0, f / 12.0)) ** 2.2
+                    shake = 16.0 * math.exp(-f / 5.5)
+                    frame = compose(cframes[src_idx], zoom=1.02 + 0.18 * punch,
+                                    dx=rng.uniform(-shake, shake), dy=rng.uniform(-shake, shake))
+                    if is_bw:
+                        gray = lut_bw[cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)]
+                        frame = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+                    else:
+                        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV).astype(np.float32)
+                        hsv[:, :, 1] = np.clip(hsv[:, :, 1] * 1.35, 0, 255)
+                        frame = np.clip((cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR).astype(np.float32) - 127.5) * 1.14 + 127.5, 0, 255).astype(np.uint8)
+                    shift = int(12.0 * math.exp(-f / 4.0))
+                    if shift >= 2:
+                        b, g, r = cv2.split(frame)
+                        frame = cv2.merge([np.roll(b, -shift, axis=1), g, np.roll(r, shift, axis=1)])
+                    if f == 0:
+                        frame = np.clip(frame.astype(np.float32) * 0.45 + 175.0, 0, 255).astype(np.uint8)
+                    elif f == 1:
+                        frame = np.clip(frame.astype(np.float32) * 0.75 + 75.0, 0, 255).astype(np.uint8)
+                    frame = _composite_rgba(frame, wm_rgba, min(height - 50, panel_y + panel_h + 85), width, height, alpha_mult=0.65)
+                    proc.stdin.write(frame.tobytes())
+                    done += 1
+                    if progress_cb and done % 60 == 0:
+                        progress_cb(0.15 + 0.80 * (done / total_frames), f"Rendering cross-ep {done}/{total_frames}...")
+
+            yy, xx = np.mgrid[0:height, 0:width]
+            dist = np.sqrt(((xx - width / 2) / (width * 0.6)) ** 2 + ((yy - height / 2) / (height * 0.35)) ** 2)
+            glow_bg = np.clip(1.0 - dist, 0, 1) ** 2
+            card_txt = (end_card or "ANIMECUT").upper()[:16]
+            c_img = Image.new("RGBA", (width, 320), (0, 0, 0, 0))
+            cd = ImageDraw.Draw(c_img)
+            bb = cd.textbbox((0, 0), card_txt, font=font_card)
+            tx, ty = (width - (bb[2] - bb[0])) // 2, 70
+            cg = Image.new("RGBA", (width, 320), (0, 0, 0, 0))
+            ImageDraw.Draw(cg).text((tx, ty), card_txt, font=font_card, fill=(215, 75, 255, 240))
+            cg = cg.filter(ImageFilter.GaussianBlur(24))
+            c_img = Image.alpha_composite(c_img, cg)
+            c_img = Image.alpha_composite(c_img, cg)
+            cd = ImageDraw.Draw(c_img)
+            cd.text((tx - 4, ty), card_txt, font=font_card, fill=(255, 60, 130, 190))
+            cd.text((tx + 4, ty), card_txt, font=font_card, fill=(80, 220, 255, 190))
+            cd.text((tx, ty), card_txt, font=font_card, fill=(255, 255, 255, 255))
+            c_rgba = np.array(c_img)
+
+            for f in range(n3):
+                p = f / max(1, n3 - 1)
+                card = np.zeros((height, width, 3), dtype=np.uint8)
+                pulse = 0.8 + 0.2 * math.sin(f * 0.35)
+                card[:, :, 0] = (glow_bg * 125 * pulse).astype(np.uint8)
+                card[:, :, 1] = (glow_bg * 18 * pulse).astype(np.uint8)
+                card[:, :, 2] = (glow_bg * 145 * pulse).astype(np.uint8)
+                scale = 1.18 - 0.18 * (1.0 - (1.0 - p) ** 3)
+                fade = 1.0 if p < 0.78 else max(0.0, (1.0 - p) / 0.22)
+                card = _composite_rgba(card, c_rgba, height // 2, width, height, scale=scale, alpha_mult=fade)
+                if f == 0:
+                    card = np.clip(card.astype(np.float32) + 120.0, 0, 255).astype(np.uint8)
+                proc.stdin.write(card.tobytes())
+
+            proc.stdin.close()
+            if proc.wait() != 0:
+                raise RuntimeError("FFmpeg cross-episode render failed")
+        except Exception:
+            proc.kill()
+            raise
+
+        if progress_cb:
+            progress_cb(1.0, f"Done! ({'NVENC' if nvenc_ok else 'CPU'})")
+        return out_path
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)

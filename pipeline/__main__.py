@@ -19,6 +19,8 @@ def main() -> None:
     p_ana = sub.add_parser("analyze", help="Analyze registered episodes and cache scenes/keyframes")
     p_ana.add_argument("--episode-id", type=int, help="Specific episode ID (default: all unanalyzed)")
     p_ana.add_argument("--threshold", type=float, default=0.30, help="FFmpeg scene cut threshold")
+    p_ana.add_argument("--whisper", action="store_true", help="Transcribe full episode dialogue into scenes.transcript")
+    p_ana.add_argument("--vision", action="store_true", help="Describe keyframes with local Ollama vision model (e.g. qwen2.5vl:3b)")
     p_ana.add_argument("--force", action="store_true", help="Re-analyze even if cached")
 
     p_gen = sub.add_parser("generate", help="Phase 2: Generate episode-level reel plans (and optionally render)")
@@ -36,6 +38,13 @@ def main() -> None:
     p_src.add_argument("--anime", help="Optional anime folder filter")
     p_src.add_argument("--top-k", type=int, default=8)
 
+    p_xr = sub.add_parser("cross-render", help="Build and render a multi-source cross-episode compilation")
+    p_xr.add_argument("query", help="Natural-language scene query")
+    p_xr.add_argument("--anime", help="Optional anime folder filter")
+    p_xr.add_argument("--clips", type=int, default=10, help="Number of clips in compilation")
+    p_xr.add_argument("--beat-sec", type=float, default=0.55, help="Beat interval in seconds")
+    p_xr.add_argument("--render", action="store_true", help="Actually render MP4 (default: print manifest)")
+
     sub.add_parser("status", help="Show library stats and registered episodes")
 
     args = parser.parse_args()
@@ -48,10 +57,16 @@ def main() -> None:
         print(json.dumps(ingest.scan_and_register(include_legacy=not args.no_legacy), indent=2))
     elif args.cmd == "analyze":
         if args.episode_id:
-            print(json.dumps(analyzer.analyze_episode(args.episode_id, args.threshold, args.force), indent=2))
+            print(json.dumps(analyzer.analyze_episode(
+                args.episode_id, args.threshold, args.force,
+                with_whisper=args.whisper, with_vision=args.vision,
+            ), indent=2))
         else:
             targets = [e for e in db.list_episodes() if args.force or e["status"] == "registered"]
-            print(json.dumps([analyzer.analyze_episode(e["id"], args.threshold, args.force) for e in targets], indent=2))
+            print(json.dumps([analyzer.analyze_episode(
+                e["id"], args.threshold, args.force,
+                with_whisper=args.whisper, with_vision=args.vision,
+            ) for e in targets], indent=2))
     elif args.cmd == "generate":
         res = planner.generate_episode_reels(
             episode_id=args.episode_id,
@@ -67,6 +82,14 @@ def main() -> None:
         hits = cross_episode.search_scenes(args.query, anime_name=args.anime, top_k=args.top_k)
         for h in hits:
             print(f"[{h['similarity']:.3f}] ep#{h['episode_id']} ({h['start_sec']:.1f}s-{h['end_sec']:.1f}s) {h['tag']} | {h['description']}")
+    elif args.cmd == "cross-render":
+        manifest = cross_episode.build_cross_episode_manifest(
+            args.query, anime_name=args.anime, n_clips=args.clips, beat_sec=args.beat_sec
+        )
+        if args.render:
+            print(json.dumps(cross_episode.render_cross_episode(manifest), indent=2))
+        else:
+            print(json.dumps(manifest, indent=2))
     elif args.cmd == "status":
         print("STATS:", json.dumps(db.summary_stats(), indent=2))
         for ep in db.list_episodes():

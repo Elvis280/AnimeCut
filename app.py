@@ -58,9 +58,10 @@ def _episodes_table():
 
 def _stats_md():
     s = db.summary_stats()
+    q = cross_episode.embedding_quality_summary()
     return (
         f"**Episodes:** {s['episodes_total']} (Analyzed: {s['episodes_analyzed']}, Archived: {s['episodes_archived']}) | "
-        f"**Cached Scenes:** {s['scenes_total']} | "
+        f"**Cached Scenes:** {s['scenes_total']} (Transcript: {q['with_transcript']}, Vision: {q['with_vision']}) | "
         f"**Rendered Reels:** {s['reels_total']} | "
         f"**GPU NVENC:** {'RTX 3050 Active' if NVENC_AVAILABLE else 'CPU Fallback'}"
     )
@@ -110,14 +111,17 @@ def on_scan_and_refresh(include_legacy: bool):
     return _stats_md(), _episodes_table(), gr.update(choices=ch, value=ch[0] if ch else None), msg
 
 
-def on_analyze_all(threshold: float, force: bool, progress=gr.Progress()):
+def on_analyze_all(threshold: float, force: bool, use_whisper: bool, use_vision: bool, progress=gr.Progress()):
     targets = [e for e in db.list_episodes() if force or e["status"] == "registered"]
     if not targets:
-        return _stats_md(), _episodes_table(), "All registered episodes are already analyzed."
+        return _stats_md(), _episodes_table(), gr.update(), "All registered episodes are already analyzed."
     out = []
     for idx, ep in enumerate(targets):
         progress((idx + 0.1) / len(targets), desc=f"Analyzing #{ep['id']} {ep['episode_title'][:30]}...")
-        r = analyzer.analyze_episode(ep["id"], scene_threshold=float(threshold), force=force)
+        r = analyzer.analyze_episode(
+            ep["id"], scene_threshold=float(threshold), force=force,
+            with_whisper=bool(use_whisper), with_vision=bool(use_vision),
+        )
         out.append(f"#{ep['id']}: {r.get('scenes', 0)} scenes ({r.get('action_scenes', 0)} action/climax)")
     progress(1.0, desc="Done!")
     ch = _episode_choices()
@@ -198,9 +202,21 @@ def on_search(query: str, anime_filter: str, top_k: int):
         return [[str(e), "-", "-", "-", "-", "-"]], [], "{}"
 
 
-# ---------------------------------------------------------------------------
-# Tab 4: Custom Editor (Manual JSON + Whisper + Ollama)
-# ---------------------------------------------------------------------------
+def on_cross_render(manifest_json: str, fmt: str, fps: int, use_nvenc: bool, progress=gr.Progress()):
+    try:
+        manifest = json.loads(manifest_json)
+    except Exception as e:
+        return None, f"Invalid manifest JSON: {e}"
+    w, h = (1080, 1920) if "9:16" in fmt else (1080, 1140)
+    def cb(frac, msg):
+        progress(frac, desc=msg)
+    try:
+        res = cross_episode.render_cross_episode(
+            manifest, width=w, height=h, fps=int(fps), use_nvenc=bool(use_nvenc), progress_cb=cb
+        )
+        return res["output_path"], f"Rendered & verified `{Path(res['output_path']).name}` ({res['clips_used']} clips, {res['size_mb']} MB, {res['duration_sec']}s)."
+    except Exception as e:
+        return None, f"Cross-episode render failed: {e}"
 def on_custom_analyze(selected_vid, uploaded_vid, ws, wd, run_w, progress=gr.Progress()):
     vp = uploaded_vid or (str(eng.RAW_DIR / selected_vid) if selected_vid else None)
     if not vp:
@@ -278,6 +294,8 @@ with gr.Blocks(title="AI-Powered AMV Generation Engine") as demo:
                 scan_btn = gr.Button("Scan Input Folders", variant="primary")
                 thr_in = gr.Slider(label="Scene Cut Threshold", minimum=0.15, maximum=0.55, value=0.30, step=0.05)
                 force_chk = gr.Checkbox(label="Force Re-analyze", value=False)
+                ana_wh_chk = gr.Checkbox(label="Full Whisper Transcript", value=False)
+                ana_vis_chk = gr.Checkbox(label="Vision Captions (if VL model installed)", value=False)
                 analyze_btn = gr.Button("Analyze Unanalyzed", variant="secondary")
                 embed_btn = gr.Button("Embed Scenes (nomic-embed-text)", variant="secondary")
             ingest_msg = gr.Markdown("")
@@ -319,6 +337,13 @@ with gr.Blocks(title="AI-Powered AMV Generation Engine") as demo:
             src_table = gr.Dataframe(headers=["Similarity", "Ep ID", "Anime", "Time", "Tag", "Description"], interactive=False)
             src_gallery = gr.Gallery(label="Matched Scene Keyframes", columns=5, height=260)
             src_manifest = gr.Code(label="Cross-Episode Montage Manifest (JSON)", language="json", lines=12)
+            with gr.Row():
+                x_fmt = gr.Radio(label="Format", choices=["9:16 Reels / Shorts (1080×1920)", "Near-Square Feed (1080×1140)"], value="9:16 Reels / Shorts (1080×1920)")
+                x_fps = gr.Dropdown(label="FPS", choices=[60, 30], value=60)
+                x_nvenc = gr.Checkbox(label="Use NVENC", value=NVENC_AVAILABLE)
+                x_render_btn = gr.Button("Render Cross-Episode Compilation", variant="primary")
+            x_msg = gr.Markdown("")
+            x_video = gr.Video(label="Cross-Episode Compilation Preview")
 
         # --- TAB 4: Custom Editor ---
         with gr.Tab("4. Custom Editor"):
@@ -369,7 +394,7 @@ with gr.Blocks(title="AI-Powered AMV Generation Engine") as demo:
     scan_btn.click(on_scan_and_refresh, inputs=[inc_legacy], outputs=[stats_banner, ep_table, gen_ep, ingest_msg]).then(
         lambda: gr.update(choices=_episode_choices()), outputs=[arch_ep]
     )
-    analyze_btn.click(on_analyze_all, inputs=[thr_in, force_chk], outputs=[stats_banner, ep_table, gen_ep, ingest_msg])
+    analyze_btn.click(on_analyze_all, inputs=[thr_in, force_chk, ana_wh_chk, ana_vis_chk], outputs=[stats_banner, ep_table, gen_ep, ingest_msg])
     embed_btn.click(on_embed_all, outputs=[stats_banner, ingest_msg])
     arch_btn.click(on_archive_ep, inputs=[arch_ep], outputs=[stats_banner, ep_table, ingest_msg])
 
@@ -380,6 +405,7 @@ with gr.Blocks(title="AI-Powered AMV Generation Engine") as demo:
     )
 
     src_btn.click(on_search, inputs=[src_q, src_anime, src_k], outputs=[src_table, src_gallery, src_manifest])
+    x_render_btn.click(on_cross_render, inputs=[src_manifest, x_fmt, x_fps, x_nvenc], outputs=[x_video, x_msg])
 
     c_abtn.click(on_custom_analyze, inputs=[c_vid, c_vid_up, c_ws, c_wd, c_wen], outputs=[c_peaks, c_tr])
     c_pbtn.click(on_custom_plan, inputs=[c_vid, c_vid_up, c_model, c_notes, c_peaks, c_tr, c_ec, c_wm, c_beat], outputs=[c_editor, c_pmsg])
