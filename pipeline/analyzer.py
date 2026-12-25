@@ -69,6 +69,24 @@ def compute_audio_envelope(video_path: str, bin_sec: float = 0.5) -> tuple[np.nd
         Path(wav_path).unlink(missing_ok=True)
 
 
+def estimate_bpm(rms_env: np.ndarray, bin_sec: float = 0.5) -> float:
+    """Lightweight onset autocorrelation BPM estimate from the RMS energy envelope."""
+    if len(rms_env) < 16:
+        return 100.0
+    onset = np.maximum(0.0, np.diff(rms_env))
+    if np.std(onset) < 1e-6:
+        return 100.0
+    onset = onset - np.mean(onset)
+    ac = np.correlate(onset, onset, mode="full")[len(onset) - 1:]
+    # Search lags between 75 BPM and 150 BPM
+    min_lag = max(1, int((60.0 / 150.0) / bin_sec))
+    max_lag = min(len(ac) - 1, int((60.0 / 75.0) / bin_sec))
+    if max_lag <= min_lag:
+        return 100.0
+    best_lag = min_lag + int(np.argmax(ac[min_lag:max_lag + 1]))
+    return round(60.0 / max(0.05, best_lag * bin_sec), 1)
+
+
 def _sample_scene_visuals(
     cap: cv2.VideoCapture, start_s: float, end_s: float, save_path: Path | None
 ) -> tuple[float, float]:

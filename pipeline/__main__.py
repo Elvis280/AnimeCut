@@ -45,6 +45,8 @@ def main() -> None:
     p_xr.add_argument("--beat-sec", type=float, default=0.55, help="Beat interval in seconds")
     p_xr.add_argument("--render", action="store_true", help="Actually render MP4 (default: print manifest)")
 
+    sub.add_parser("recover", help="Reset episodes stuck in 'analyzing' or 'error' back to 'registered'")
+    sub.add_parser("readiness", help="Show cross-episode collection completeness report")
     sub.add_parser("status", help="Show library stats and registered episodes")
 
     args = parser.parse_args()
@@ -90,6 +92,10 @@ def main() -> None:
             print(json.dumps(cross_episode.render_cross_episode(manifest), indent=2))
         else:
             print(json.dumps(manifest, indent=2))
+    elif args.cmd == "recover":
+        print(json.dumps({"reset_to_registered": db.reset_stale_jobs(include_errors=True)}, indent=2))
+    elif args.cmd == "readiness":
+        print(json.dumps(cross_episode.collection_readiness(), indent=2))
     elif args.cmd == "status":
         print("STATS:", json.dumps(db.summary_stats(), indent=2))
         for ep in db.list_episodes():

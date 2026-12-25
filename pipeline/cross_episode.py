@@ -162,12 +162,44 @@ def build_cross_episode_manifest(
             break
 
     return {
+        "schema_version": "1.0",
         "scope": "cross_episode",
         "query": query,
         "anime_filter": anime_name,
         "beat_sec": beat_sec,
         "end_card": (anime_name or "ANIMECUT").upper()[:16],
         "clips": selected,
+    }
+
+
+def collection_readiness(anime_name: str | None = None) -> dict[str, Any]:
+    """Track cross-episode completeness: analyzed, embedded, transcript, and vision coverage."""
+    with db.connect() as conn:
+        if anime_name:
+            eps = conn.execute("SELECT status FROM episodes WHERE anime_name = ?", (anime_name,)).fetchall()
+            scenes = conn.execute(
+                "SELECT s.embedding_json, s.transcript, s.description FROM scenes s "
+                "JOIN episodes e ON e.id = s.episode_id WHERE e.anime_name = ?",
+                (anime_name,),
+            ).fetchall()
+        else:
+            eps = conn.execute("SELECT status FROM episodes").fetchall()
+            scenes = conn.execute("SELECT embedding_json, transcript, description FROM scenes").fetchall()
+    total_ep = len(eps)
+    analyzed_ep = sum(1 for e in eps if e["status"] in ("analyzed", "archived"))
+    total_sc = len(scenes)
+    emb = sum(1 for s in scenes if s["embedding_json"])
+    tr = sum(1 for s in scenes if s["transcript"])
+    vis = sum(1 for s in scenes if s["description"] and not s["description"].endswith(")"))
+    return {
+        "anime_filter": anime_name or "all",
+        "episodes_total": total_ep,
+        "episodes_analyzed": analyzed_ep,
+        "scenes_total": total_sc,
+        "embedded_pct": round(100.0 * emb / total_sc, 1) if total_sc else 0.0,
+        "transcript_pct": round(100.0 * tr / total_sc, 1) if total_sc else 0.0,
+        "vision_pct": round(100.0 * vis / total_sc, 1) if total_sc else 0.0,
+        "ready_for_cross_episode": (analyzed_ep >= 1 and emb > 0),
     }
 
 
@@ -231,7 +263,7 @@ def render_cross_episode(
         use_nvenc=use_nvenc,
         progress_cb=progress_cb,
     )
-    ok, rdur, rbytes = archive.verify_reel(str(out_path))
+    ok, rdur, rbytes, issues = archive.verify_reel(str(out_path))
     db.record_reel(
         scope="cross_episode",
         anime_name=anime_label,
@@ -243,10 +275,11 @@ def render_cross_episode(
         plan_json=json.dumps({**manifest, "clips": valid_clips}),
         verified=ok,
     )
-    db.log_job("cross_render", "ok" if ok else "error", f"{len(valid_clips)} clips -> {out_path.name} verified={ok}")
+    db.log_job("cross_render", "ok" if ok else "error", f"{len(valid_clips)} clips -> {out_path.name} verified={ok} issues={issues}")
     return {
         "output_path": str(out_path),
         "verified": ok,
+        "issues": issues,
         "clips_used": len(valid_clips),
         "duration_sec": round(rdur, 2),
         "size_mb": round(rbytes / 1e6, 2),

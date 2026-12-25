@@ -261,9 +261,10 @@ def on_custom_render(selected_vid, uploaded_vid, sel_mus, up_mus, plan_json, fmt
 
     try:
         eng.render_reel(vp, plan, out_file, mp, w, h, int(fps), bool(use_nvenc), int(crop_pct), progress_cb=cb)
-        ok, rdur, rbytes = archive.verify_reel(out_file)
+        ok, rdur, rbytes, issues = archive.verify_reel(out_file)
         db.record_reel("custom", "custom", "custom_edit", out_file, rdur, rbytes, json.dumps(plan), ok)
-        return out_file, f"Exported `{Path(out_file).name}` ({rbytes / 1e6:.2f} MB, verified={ok})."
+        issue_note = f" | issues: {issues}" if issues else ""
+        return out_file, f"Exported `{Path(out_file).name}` ({rbytes / 1e6:.2f} MB, verified={ok}{issue_note})."
     except Exception as e:
         return None, f"Render failed: {e}"
 

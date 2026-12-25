@@ -15,17 +15,20 @@ import reel_engine as eng
 logger = get_logger("ingest")
 
 
-def fast_file_hash(path: Path, chunk_bytes: int = 1024 * 1024) -> str:
-    """Fast partial SHA-256 fingerprint using file size + first 1 MB + last 1 MB."""
-    size = path.stat().st_size
+def full_file_hash(path: Path, chunk_bytes: int = 8 * 1024 * 1024) -> str:
+    """Streaming full-file SHA-256 hash for collision-free duplicate detection."""
     h = hashlib.sha256()
-    h.update(str(size).encode("utf-8"))
     with open(path, "rb") as f:
-        h.update(f.read(chunk_bytes))
-        if size > chunk_bytes * 2:
-            f.seek(-chunk_bytes, os.SEEK_END)
-            h.update(f.read(chunk_bytes))
-    return h.hexdigest()[:32]
+        while True:
+            buf = f.read(chunk_bytes)
+            if not buf:
+                break
+            h.update(buf)
+    return h.hexdigest()
+
+
+# Backward-compatible alias
+fast_file_hash = full_file_hash
 
 
 def _iter_candidate_files(include_legacy: bool = True):

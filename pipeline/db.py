@@ -270,3 +270,15 @@ def summary_stats() -> dict[str, int]:
             "scenes_total": scenes_total,
             "reels_total": reels_total,
         }
+
+
+def reset_stale_jobs(include_errors: bool = True) -> int:
+    """Resumable recovery: reset episodes stuck in 'analyzing' (or 'error') back to 'registered'."""
+    statuses = ("analyzing", "error") if include_errors else ("analyzing",)
+    placeholders = ",".join("?" for _ in statuses)
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE episodes SET status = 'registered', error_message = NULL WHERE status IN ({placeholders})",
+            statuses,
+        )
+        return cur.rowcount

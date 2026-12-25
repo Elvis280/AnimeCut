@@ -35,12 +35,23 @@ CATEGORIES = {
 }
 
 
+def _op_ed_margins(episode_dur: float) -> tuple[float, float]:
+    """Proportional OP/ED skip margins: never exclude scenes in short clips or OVAs."""
+    if episode_dur < 600.0:
+        margin = min(15.0, episode_dur * 0.05)
+        return margin, max(margin + 1.0, episode_dur - margin)
+    lead = min(90.0, episode_dur * 0.08)
+    tail = min(95.0, episode_dur * 0.08)
+    return lead, max(lead + 1.0, episode_dur - tail)
+
+
 def _pick_best_dialogue_window(scenes: list[dict[str, Any]], target_dur: float, episode_dur: float) -> tuple[float, float]:
     """Find a dramatic dialogue/calm scene window that precedes an energy spike."""
+    lo, hi = _op_ed_margins(episode_dur)
     best_score = -1.0
     best_start = max(0.0, episode_dur * 0.35)
     for i, s in enumerate(scenes):
-        if s["start_sec"] < 90.0 or s["start_sec"] > episode_dur - 120.0:
+        if s["start_sec"] < lo or s["start_sec"] > hi:
             continue
         if s["tag"] not in ("dialogue", "calm"):
             continue
@@ -57,11 +68,8 @@ def _pick_best_dialogue_window(scenes: list[dict[str, Any]], target_dur: float, 
 
 def _pick_top_action_clips(scenes: list[dict[str, Any]], n_clips: int, episode_dur: float) -> list[dict[str, Any]]:
     """Select well-spaced high-energy action/climax clips from cached scene metadata."""
-    # Prefer middle/late episode over OP (first 95s) and ED (last 95s)
-    pool = [
-        s for s in scenes
-        if 95.0 <= s["start_sec"] <= max(100.0, episode_dur - 95.0)
-    ]
+    lo, hi = _op_ed_margins(episode_dur)
+    pool = [s for s in scenes if lo <= s["start_sec"] <= hi]
     if len(pool) < n_clips:
         pool = list(scenes)
 
@@ -134,6 +142,8 @@ def build_episode_plan(
         ]
 
     base_plan = {
+        "schema_version": "1.0",
+        "scope": "episode",
         "act1_start": a1s,
         "act1_end": a1e,
         "beat_sec": cfg["beat_sec"],
@@ -209,7 +219,7 @@ def generate_episode_reels(
                 fps=fps,
                 use_nvenc=True,
             )
-            ok, rdur, rbytes = archive.verify_reel(str(out_path))
+            ok, rdur, rbytes, issues = archive.verify_reel(str(out_path))
             db.record_reel(
                 scope="episode",
                 anime_name=ep["anime_name"],
@@ -221,7 +231,7 @@ def generate_episode_reels(
                 plan_json=json.dumps(plan),
                 verified=ok,
             )
-            db.log_job("generate", "ok" if ok else "error", f"{cat} -> {out_path.name} verified={ok}", episode_id=episode_id)
-            entry.update({"rendered": True, "verified": ok, "duration_sec": round(rdur, 2), "size_mb": round(rbytes / 1e6, 2)})
+            db.log_job("generate", "ok" if ok else "error", f"{cat} -> {out_path.name} verified={ok} issues={issues}", episode_id=episode_id)
+            entry.update({"rendered": True, "verified": ok, "issues": issues, "duration_sec": round(rdur, 2), "size_mb": round(rbytes / 1e6, 2)})
         results.append(entry)
     return results
