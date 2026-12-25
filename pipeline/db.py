@@ -60,6 +60,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 keyframe_path   TEXT,
                 transcript      TEXT,
                 description     TEXT,
+                description_source TEXT DEFAULT 'heuristic',
                 embedding_json  TEXT,
                 FOREIGN KEY (episode_id) REFERENCES episodes(id) ON DELETE CASCADE,
                 UNIQUE (episode_id, scene_index)
@@ -91,10 +92,12 @@ def init_db(db_path: Path = DB_PATH) -> None:
             );
             """
         )
-        # Idempotent migration for existing DBs created before motion_score existed
+        # Idempotent migrations for existing DBs
         cols = {r[1] for r in conn.execute("PRAGMA table_info(scenes)").fetchall()}
         if "motion_score" not in cols:
             conn.execute("ALTER TABLE scenes ADD COLUMN motion_score REAL DEFAULT 0.0")
+        if "description_source" not in cols:
+            conn.execute("ALTER TABLE scenes ADD COLUMN description_source TEXT DEFAULT 'heuristic'")
 
 
 def resolve_episode_source(ep: dict[str, Any]) -> str:
@@ -190,8 +193,9 @@ def replace_scenes(episode_id: int, scenes: list[dict[str, Any]]) -> None:
             """
             INSERT INTO scenes (
                 episode_id, scene_index, start_sec, end_sec, duration_sec,
-                audio_rms, brightness, motion_score, cut_score, tag, keyframe_path, transcript, description
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                audio_rms, brightness, motion_score, cut_score, tag,
+                keyframe_path, transcript, description, description_source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 (
@@ -208,6 +212,7 @@ def replace_scenes(episode_id: int, scenes: list[dict[str, Any]]) -> None:
                     s.get("keyframe_path"),
                     s.get("transcript"),
                     s.get("description"),
+                    s.get("description_source", "heuristic"),
                 )
                 for s in scenes
             ],

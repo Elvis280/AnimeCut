@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import cv2
 import httpx
 import numpy as np
 
@@ -35,19 +36,17 @@ def _embed_text(text: str, model: str = EMBED_MODEL) -> list[float]:
 
 
 def embedding_quality_summary(episode_id: int | None = None) -> dict[str, int]:
-    """Report how many scenes have real transcripts or visual descriptions vs metadata-only."""
+    """Report how many scenes have real transcripts or vision descriptions via explicit DB metadata."""
     with db.connect() as conn:
         if episode_id is not None:
             rows = conn.execute(
-                "SELECT transcript, description FROM scenes WHERE episode_id = ?", (episode_id,)
+                "SELECT transcript, description_source FROM scenes WHERE episode_id = ?", (episode_id,)
             ).fetchall()
         else:
-            rows = conn.execute("SELECT transcript, description FROM scenes").fetchall()
+            rows = conn.execute("SELECT transcript, description_source FROM scenes").fetchall()
     total = len(rows)
     with_transcript = sum(1 for r in rows if r["transcript"])
-    with_vision = sum(
-        1 for r in rows if r["description"] and not r["description"].endswith(")")
-    )
+    with_vision = sum(1 for r in rows if (r["description_source"] or "heuristic") == "vision")
     return {"total": total, "with_transcript": with_transcript, "with_vision": with_vision}
 
 
@@ -172,60 +171,106 @@ def build_cross_episode_manifest(
     }
 
 
-def collection_readiness(anime_name: str | None = None) -> dict[str, Any]:
-    """Track cross-episode completeness: analyzed, embedded, transcript, and vision coverage."""
+def collection_readiness(anime_name: str | None = None, expected_episodes: int | None = None) -> dict[str, Any]:
+    """Track cross-episode completeness: distinguishes analysis_ready from collection_complete."""
     with db.connect() as conn:
         if anime_name:
             eps = conn.execute("SELECT status FROM episodes WHERE anime_name = ?", (anime_name,)).fetchall()
             scenes = conn.execute(
-                "SELECT s.embedding_json, s.transcript, s.description FROM scenes s "
+                "SELECT s.embedding_json, s.transcript, s.description_source FROM scenes s "
                 "JOIN episodes e ON e.id = s.episode_id WHERE e.anime_name = ?",
                 (anime_name,),
             ).fetchall()
         else:
             eps = conn.execute("SELECT status FROM episodes").fetchall()
-            scenes = conn.execute("SELECT embedding_json, transcript, description FROM scenes").fetchall()
+            scenes = conn.execute("SELECT embedding_json, transcript, description_source FROM scenes").fetchall()
     total_ep = len(eps)
     analyzed_ep = sum(1 for e in eps if e["status"] in ("analyzed", "archived"))
     total_sc = len(scenes)
     emb = sum(1 for s in scenes if s["embedding_json"])
     tr = sum(1 for s in scenes if s["transcript"])
-    vis = sum(1 for s in scenes if s["description"] and not s["description"].endswith(")"))
+    vis = sum(1 for s in scenes if (s["description_source"] or "heuristic") == "vision")
+    emb_pct = round(100.0 * emb / total_sc, 1) if total_sc else 0.0
+    analysis_ready = (analyzed_ep >= 1 and emb > 0)
+    collection_complete = bool(
+        expected_episodes is not None
+        and total_ep >= expected_episodes
+        and analyzed_ep == total_ep
+        and emb_pct == 100.0
+    )
     return {
         "anime_filter": anime_name or "all",
         "episodes_total": total_ep,
         "episodes_analyzed": analyzed_ep,
+        "expected_episodes": expected_episodes,
         "scenes_total": total_sc,
-        "embedded_pct": round(100.0 * emb / total_sc, 1) if total_sc else 0.0,
+        "embedded_pct": emb_pct,
         "transcript_pct": round(100.0 * tr / total_sc, 1) if total_sc else 0.0,
         "vision_pct": round(100.0 * vis / total_sc, 1) if total_sc else 0.0,
-        "ready_for_cross_episode": (analyzed_ep >= 1 and emb > 0),
+        "analysis_ready": analysis_ready,
+        "collection_complete": collection_complete,
     }
 
 
-def validate_manifest(manifest: dict[str, Any]) -> list[dict]:
-    """Validate every clip in a cross-episode manifest exists on disk and has playable bounds."""
-    valid = []
-    for c in manifest.get("clips", []):
+def validate_manifest(manifest: dict[str, Any], beat_sec: float | None = None) -> tuple[list[dict], list[str]]:
+    """Validate source existence, timestamp bounds vs duration, and readable frame count."""
+    need_dur = float(beat_sec if beat_sec is not None else manifest.get("beat_sec", 0.55))
+    probe_cache: dict[str, dict] = {}
+    valid: list[dict] = []
+    skipped: list[str] = []
+
+    for idx, c in enumerate(manifest.get("clips", [])):
         vp = c.get("video_path")
         if not vp or not Path(vp).exists():
-            # Try fallback DB lookup in case file was archived after manifest creation
             ep_id = c.get("episode_id")
+            resolved = None
             if ep_id:
                 eps = [e for e in db.list_episodes() if e["id"] == ep_id]
                 if eps:
                     try:
-                        vp = db.resolve_episode_source(eps[0])
+                        resolved = db.resolve_episode_source(eps[0])
                     except FileNotFoundError:
-                        continue
-                else:
-                    continue
-            else:
+                        resolved = None
+            if not resolved:
+                skipped.append(f"clip#{idx}: missing source video")
                 continue
+            vp = resolved
+
+        if vp not in probe_cache:
+            try:
+                probe_cache[vp] = eng.probe_video(vp)
+            except Exception as exc:
+                skipped.append(f"clip#{idx}: ffprobe failed ({exc})")
+                continue
+
+        meta = probe_cache[vp]
+        start_s = float(c.get("start_sec", 0.0))
+        if start_s < 0.0 or start_s + need_dur > float(meta["duration"]):
+            skipped.append(f"clip#{idx}: out of bounds ({start_s:.2f}+{need_dur:.2f}s > {meta['duration']:.2f}s)")
+            continue
+
+        # Verify at least 50% of needed frames are actually readable
+        cap = cv2.VideoCapture(vp)
+        cap.set(cv2.CAP_PROP_POS_MSEC, start_s * 1000.0)
+        min_frames = max(2, int(need_dur * float(meta["fps"]) * 0.5))
+        got = 0
+        for _ in range(min_frames):
+            ok, _ = cap.read()
+            if not ok:
+                break
+            got += 1
+        cap.release()
+        if got < min_frames:
+            skipped.append(f"clip#{idx}: insufficient readable frames ({got}/{min_frames})")
+            continue
+
         c_copy = dict(c)
         c_copy["video_path"] = vp
         valid.append(c_copy)
-    return valid
+
+    if skipped:
+        logger.warning("Manifest validation skipped %d clip(s): %s", len(skipped), "; ".join(skipped))
+    return valid, skipped
 
 
 def render_cross_episode(
@@ -238,9 +283,9 @@ def render_cross_episode(
     progress_cb=None,
 ) -> dict[str, Any]:
     """Validate manifest, render multi-source compilation, verify MP4, and record in SQLite."""
-    valid_clips = validate_manifest(manifest)
+    valid_clips, skipped = validate_manifest(manifest)
     if not valid_clips:
-        raise ValueError("No valid playable clips found in manifest (sources missing or archived without fallback).")
+        raise ValueError(f"No valid playable clips found in manifest (skipped: {skipped}).")
 
     anime_label = manifest.get("anime_filter") or "crossover"
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")

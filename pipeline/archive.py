@@ -68,11 +68,27 @@ def verify_reel(reel_path: str, max_black_ratio: float = 0.40) -> tuple[bool, fl
         return False, 0.0, 0, [f"exception: {exc}"]
 
 
-def archive_episode_source(episode_id: int) -> str:
+def is_archive_eligible(episode_id: int) -> tuple[bool, str]:
+    """Check whether an episode has at least one verified generated reel before archiving."""
+    with db.connect() as conn:
+        cnt = conn.execute(
+            "SELECT COUNT(*) FROM reels WHERE episode_id = ? AND verified = 1",
+            (episode_id,),
+        ).fetchone()[0]
+    if cnt >= 1:
+        return True, f"{cnt} verified reel(s) exist"
+    return False, "no verified reel exists yet for this episode"
+
+
+def archive_episode_source(episode_id: int, force: bool = False) -> str:
     """Move an episode's source video to processed_sources/<anime>/ after verified processing."""
     eps = [e for e in db.list_episodes() if e["id"] == episode_id]
     if not eps:
         raise ValueError(f"Episode #{episode_id} not found")
+    if not force:
+        eligible, reason = is_archive_eligible(episode_id)
+        if not eligible:
+            raise RuntimeError(f"Archive blocked for episode #{episode_id}: {reason} (pass force=True to override)")
     ep = eps[0]
     src = Path(db.resolve_episode_source(ep))
     dest_dir = PROCESSED_DIR / ep["anime_name"]
@@ -83,6 +99,6 @@ def archive_episode_source(episode_id: int) -> str:
     shutil.move(str(src), str(dest))
 
     db.update_episode_status(episode_id, "archived", archived_path=str(dest.resolve()))
-    db.log_job("archive", "ok", f"Moved source to {dest}", episode_id=episode_id)
+    db.log_job("archive", "ok", f"Moved source to {dest} (force={force})", episode_id=episode_id)
     logger.info("Archived episode #%d -> %s", episode_id, dest)
     return str(dest)

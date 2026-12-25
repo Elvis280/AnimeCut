@@ -19,20 +19,39 @@ CATEGORIES = {
         "act1_dur": 16.0,
         "n_drops": 10,
         "label": "DIALOGUE HOOK",
+        "keywords": ("alone", "defeat", "impossible", "strong", "truth", "never", "promise", "why", "kill"),
     },
     "action_drop": {
         "beat_sec": 0.45,
         "act1_dur": 5.0,
         "n_drops": 12,
         "label": "ACTION DROP",
+        "keywords": ("fight", "slash", "clash", "sword", "punch", "explosion", "blast", "attack", "battle", "spark"),
     },
     "climax_recap": {
         "beat_sec": 0.55,
         "act1_dur": 10.0,
         "n_drops": 10,
         "label": "CLIMAX EDIT",
+        "keywords": ("final", "climax", "end", "destroy", "fire", "blood", "lightning", "power"),
+    },
+    "transformation": {
+        "beat_sec": 0.50,
+        "act1_dur": 8.0,
+        "n_drops": 10,
+        "label": "TRANSFORMATION",
+        "keywords": ("transform", "aura", "glow", "awaken", "evolve", "power", "form", "energy", "eye", "eyes"),
     },
 }
+
+
+def _keyword_score(scene: dict[str, Any], keywords: tuple[str, ...]) -> float:
+    text = f"{scene.get('description') or ''} {scene.get('transcript') or ''}".lower()
+    if not text.strip() or not keywords:
+        return 0.0
+    hits = sum(1 for kw in keywords if kw in text)
+    vision_bonus = 0.5 if scene.get("description_source") == "vision" else 0.0
+    return hits * 1.5 + (vision_bonus if hits > 0 else 0.0)
 
 
 def _op_ed_margins(episode_dur: float) -> tuple[float, float]:
@@ -45,20 +64,22 @@ def _op_ed_margins(episode_dur: float) -> tuple[float, float]:
     return lead, max(lead + 1.0, episode_dur - tail)
 
 
-def _pick_best_dialogue_window(scenes: list[dict[str, Any]], target_dur: float, episode_dur: float) -> tuple[float, float]:
-    """Find a dramatic dialogue/calm scene window that precedes an energy spike."""
+def _pick_best_dialogue_window(
+    scenes: list[dict[str, Any]], target_dur: float, episode_dur: float, keywords: tuple[str, ...] = ()
+) -> tuple[float, float]:
+    """Find a dramatic dialogue/calm scene window using transcript/vision keywords + energy jump."""
     lo, hi = _op_ed_margins(episode_dur)
     best_score = -1.0
     best_start = max(0.0, episode_dur * 0.35)
     for i, s in enumerate(scenes):
         if s["start_sec"] < lo or s["start_sec"] > hi:
             continue
-        if s["tag"] not in ("dialogue", "calm"):
+        if s["tag"] not in ("dialogue", "dialogue_intense", "calm"):
             continue
-        # Look ahead 1-3 scenes for action/climax jump
         future = scenes[i + 1: i + 4]
         future_peak = max((f["audio_rms"] for f in future), default=0.0)
-        score = (future_peak - s["audio_rms"]) + (0.02 if s["duration_sec"] >= 3.0 else 0.0)
+        kw = _keyword_score(s, keywords)
+        score = (future_peak - s["audio_rms"]) + (0.02 if s["duration_sec"] >= 3.0 else 0.0) + kw * 0.08
         if score > best_score:
             best_score = score
             best_start = s["start_sec"]
@@ -66,8 +87,10 @@ def _pick_best_dialogue_window(scenes: list[dict[str, Any]], target_dur: float, 
     return start, round(start + target_dur, 2)
 
 
-def _pick_top_action_clips(scenes: list[dict[str, Any]], n_clips: int, episode_dur: float) -> list[dict[str, Any]]:
-    """Select well-spaced high-energy action/climax clips from cached scene metadata."""
+def _pick_top_action_clips(
+    scenes: list[dict[str, Any]], n_clips: int, episode_dur: float, keywords: tuple[str, ...] = ()
+) -> list[dict[str, Any]]:
+    """Select well-spaced clips fusing vision/transcript keywords, motion, audio RMS, and cut score."""
     lo, hi = _op_ed_margins(episode_dur)
     pool = [s for s in scenes if lo <= s["start_sec"] <= hi]
     if len(pool) < n_clips:
@@ -76,6 +99,7 @@ def _pick_top_action_clips(scenes: list[dict[str, Any]], n_clips: int, episode_d
     ranked = sorted(
         pool,
         key=lambda s: (
+            _keyword_score(s, keywords),
             1.0 if s["tag"] in ("action", "climax") else 0.0,
             s.get("motion_score", 0.0),
             s["audio_rms"],
@@ -115,8 +139,9 @@ def build_episode_plan(
         raise ValueError(f"Episode #{episode_id} has no analyzed scenes yet. Run 'analyze' first.")
 
     dur = float(ep["duration_sec"])
-    a1s, a1e = _pick_best_dialogue_window(scenes, cfg["act1_dur"], dur)
-    drops = _pick_top_action_clips(scenes, cfg["n_drops"], dur)
+    kws = cfg.get("keywords", ())
+    a1s, a1e = _pick_best_dialogue_window(scenes, cfg["act1_dur"], dur, keywords=kws)
+    drops = _pick_top_action_clips(scenes, cfg["n_drops"], dur, keywords=kws)
 
     end_card = ep["anime_name"].upper()[:14] if ep["anime_name"] != "unsorted" else "ANIME EDIT"
     wm = ep["anime_name"].upper()[:18] if ep["anime_name"] != "unsorted" else "AMV ENGINE"

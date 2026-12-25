@@ -1,9 +1,12 @@
 """Automated episode analysis: scene cuts, audio RMS, motion score, optional Whisper & Ollama vision."""
 
 import base64
+import hashlib
+import json
 import re
 import subprocess
 import tempfile
+import time
 import wave
 from pathlib import Path
 
@@ -12,7 +15,9 @@ import httpx
 import numpy as np
 
 from . import db
-from .config import KEYFRAMES_DIR, get_logger
+from .config import KEYFRAMES_DIR, LIBRARY_DIR, get_logger
+
+VISION_CACHE_PATH = LIBRARY_DIR / "vision_cache.json"
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -138,21 +143,52 @@ def _transcribe_full_episode(video_path: str, model_name: str = "tiny") -> list[
         Path(wav_path).unlink(missing_ok=True)
 
 
-def _describe_keyframe_vision(image_path: Path, vision_model: str) -> str:
-    """Ask a local Ollama vision model (e.g. qwen2.5vl:3b) to describe a scene keyframe."""
-    img_b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
-    r = httpx.post(
-        f"{OLLAMA_URL}/api/generate",
-        json={
-            "model": vision_model,
-            "prompt": "Describe this anime frame in 1 short sentence: characters, action, effects, mood.",
-            "images": [img_b64],
-            "stream": False,
-        },
-        timeout=90.0,
-    )
-    r.raise_for_status()
-    return r.json().get("response", "").strip()[:240]
+def _load_vision_cache() -> dict[str, str]:
+    if VISION_CACHE_PATH.exists():
+        try:
+            return json.loads(VISION_CACHE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def _save_vision_cache(cache: dict[str, str]) -> None:
+    VISION_CACHE_PATH.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+
+
+def _describe_keyframe_vision(
+    image_path: Path, vision_model: str, cache: dict[str, str], retries: int = 2
+) -> str:
+    """Ask a local Ollama vision model to describe a keyframe, with disk cache & retries."""
+    raw_bytes = image_path.read_bytes()
+    cache_key = f"{vision_model}:{hashlib.sha256(raw_bytes).hexdigest()[:16]}"
+    if cache_key in cache:
+        return cache[cache_key]
+
+    img_b64 = base64.b64encode(raw_bytes).decode("ascii")
+    last_err: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            r = httpx.post(
+                f"{OLLAMA_URL}/api/generate",
+                json={
+                    "model": vision_model,
+                    "prompt": "Describe this anime frame in 1 short sentence: characters, action, effects, mood.",
+                    "images": [img_b64],
+                    "stream": False,
+                },
+                timeout=90.0,
+            )
+            r.raise_for_status()
+            desc = r.json().get("response", "").strip()[:240]
+            if desc:
+                cache[cache_key] = desc
+            return desc
+        except Exception as exc:
+            last_err = exc
+            if attempt < retries:
+                time.sleep(1.5 * (attempt + 1))
+    raise last_err or RuntimeError("vision request failed")
 
 
 def detect_vision_model() -> str | None:
@@ -177,6 +213,7 @@ def analyze_episode(
     whisper_model: str = "tiny",
     with_vision: bool = False,
     vision_model: str | None = None,
+    vision_max_frames: int = 12,
 ) -> dict:
     """Analyze an episode once and cache scene metadata, motion, optional transcript & vision descriptions."""
     db.init_db()
@@ -268,6 +305,14 @@ def analyze_episode(
         mot_p70 = float(np.percentile([s["motion_score"] for s in raw_scenes], 70)) if raw_scenes else 15.0
         mot_p40 = float(np.percentile([s["motion_score"] for s in raw_scenes], 40)) if raw_scenes else 6.0
 
+        # Choose at most vision_max_frames highest-signal keyframes for sequential vision captioning
+        vision_targets: set[int] = set()
+        if active_vision and vision_max_frames > 0:
+            cands = [s for s in raw_scenes if s["keyframe_path"]]
+            cands.sort(key=lambda s: (s["motion_score"] * 0.6 + s["audio_rms"] * 100.0 * 0.4), reverse=True)
+            vision_targets = {s["scene_index"] for s in cands[:vision_max_frames]}
+        vision_cache = _load_vision_cache() if vision_targets else {}
+
         scenes = []
         for s in raw_scenes:
             high_motion = s["motion_score"] >= mot_p70
@@ -286,9 +331,12 @@ def analyze_episode(
                 tag = "dialogue"
 
             desc = None
-            if active_vision and s["keyframe_path"]:
+            desc_source = "heuristic"
+            if active_vision and s["scene_index"] in vision_targets and s["keyframe_path"]:
                 try:
-                    desc = _describe_keyframe_vision(Path(s["keyframe_path"]), active_vision)
+                    desc = _describe_keyframe_vision(Path(s["keyframe_path"]), active_vision, vision_cache)
+                    if desc:
+                        desc_source = "vision"
                 except Exception as exc:
                     logger.warning("Vision caption failed for scene %d: %s", s["scene_index"], exc)
             if not desc:
@@ -296,7 +344,11 @@ def analyze_episode(
 
             s["tag"] = tag
             s["description"] = desc
+            s["description_source"] = desc_source
             scenes.append(s)
+
+        if vision_cache:
+            _save_vision_cache(vision_cache)
 
         db.replace_scenes(episode_id, scenes)
         db.update_episode_status(episode_id, "analyzed", analyzed=True)
