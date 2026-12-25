@@ -1,0 +1,38 @@
+# Media & source folders (keep code repo lightweight)
+raw videos/
+reference/
+export/
+input/
+processed_sources/
+music/
+sfx/
+library/
+logs/
+
+# Media & database files
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.avi
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Python & temp
+__pycache__/
+*.py[cod]
+.build_tmp/
+.venv/
+venv/
+.env
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
