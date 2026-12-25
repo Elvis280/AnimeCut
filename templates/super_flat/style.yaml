@@ -1,0 +1,35 @@
+id: super_flat
+name: Super Flat
+description: Bold contemporary flat-plane pop art with crisp vector-like edges, saturated blocks, and crisp geometry.
+art_direction: Super Flat contemporary Japanese pop illustration, razor-sharp edges, bold unshaded color planes, graphic dynamism.
+palette:
+  background: ["#FFFFFF", "#1B1F3B", "#FFD166"]
+  primary: ["#EF476F", "#06D6A0", "#118AB2"]
+  accent: ["#FFD166", "#073B4C"]
+  ink: "#11131A"
+linework: Uniform crisp geometric outlines, clean vector precision, zero sketchy clutter.
+shading: Minimal to zero gradients — pure flat color planes with bold shape contrast.
+lighting: Graphic flat lighting using deliberate color shifts instead of realistic shadows.
+texture: Ultra-clean crisp matte surface with minimal subtle paper hint.
+composition: Centered iconic graphic framing, dramatic radial motifs, striking silhouette rhythm.
+character_rendering: Crisp graphic shapes, bold flat hair masses, expressive high-contrast eyes.
+background_rendering: Abstract geometric motifs, bold repeating patterns, clean color fields.
+camera_preferences:
+  dialogue: crisp_push
+  suspense: slow_scale_in
+  action: punch_zoom
+  emotional: crisp_hold
+  establishing: graphic_pan
+transition_preferences:
+  default: hard_cut
+  action: color_flash
+  cold_open: pop_zoom_cut
+prompt_modifiers:
+  positive: "super flat contemporary pop illustration, crisp uniform outlines, bold flat color blocks, minimal shading, graphic design composition, vivid palette"
+  negative: "photorealistic, painterly smudge, heavy grit, muddy shadows, blurry, watermark, text"
+post_process:
+  grain: 2
+  contrast: 1.18
+  saturation: 1.38
+  halftone: false
+  vignette: 0.08

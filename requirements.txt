@@ -1,8 +1,18 @@
-gradio>=6.0.0
+# Core local pipeline (zero cloud APIs, no UI bloat)
+pyyaml>=6.0
 httpx>=0.28.0
 numpy>=2.0.0
 opencv-python>=4.10.0
 pillow>=11.0.0
-openai-whisper>=20250625
-edge-tts>=7.0.0
-hyperframe>=6.0.0
+
+# Testing
+pytest>=8.0.0
+
+# Optional local AI image generation (requires CUDA-enabled PyTorch + local SD 1.5 weights in models/sd15_local):
+# diffusers>=0.30.0
+# transformers>=4.44.0
+# accelerate>=0.33.0
+# safetensors>=0.4.0
+
+# Optional local neural TTS:
+# piper-tts

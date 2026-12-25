@@ -1,0 +1,42 @@
+# AnimeCut Global Configuration
+project:
+  name: AnimeCut
+  version: "2.0.0"
+
+hardware:
+  max_vram_gb: 4.0
+  system_ram_gb: 16.0
+  prefer_nvenc: true
+  sequential_model_loading: true
+  enable_attention_slicing: true
+  enable_cpu_offload: true
+
+templates:
+  default_template: anime
+  default_mode: single_style   # single_style | multi_style
+
+rendering:
+  width: 1080
+  height: 1920
+  fps: 30
+  crf: 19
+  nvenc_cq: 21
+  nvenc_preset: p4
+  cpu_preset: medium
+  audio_sample_rate: 44100
+  target_lufs: -14.0
+  true_peak_dbtp: -1.0
+  burn_captions: true
+
+cold_open:
+  enabled: true
+  min_shots: 1
+  max_shots: 3
+  transition_style: flash_rewind
+
+storage:
+  projects_dir: projects
+  output_dir: output
+  models_dir: models
+  assets_dir: assets
+  logs_dir: logs

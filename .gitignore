@@ -1,4 +1,11 @@
-# Media & source folders (keep code repo lightweight)
+# Local generated projects, models, outputs, logs
+projects/
+output/
+models/
+assets/
+logs/
+
+# Legacy user media folders (kept untouched on disk, never committed)
 raw videos/
 reference/
 export/
@@ -7,9 +14,9 @@ processed_sources/
 music/
 sfx/
 library/
-logs/
+style reference/
 
-# Media & database files
+# Media, database & cache files
 *.mp4
 *.mkv
 *.mov
@@ -24,15 +31,14 @@ logs/
 *.db-shm
 *.log
 
-# Python & temp
+# Python & tests
 __pycache__/
 *.py[cod]
-.build_tmp/
+.pytest_cache/
+*.egg-info/
 .venv/
 venv/
 .env
-
-# OS / editor
 .DS_Store
 Thumbs.db
 .vscode/

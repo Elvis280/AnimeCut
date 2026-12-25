@@ -1,0 +1,35 @@
+id: risograph
+name: Risograph
+description: Tactile limited-ink print aesthetic with warm paper texture, halftone dots, and subtle color misregistration.
+art_direction: Independent risograph zine art print, limited spot inks, visible halftone dot gradients, charming slight ink offset.
+palette:
+  background: ["#F4ECE1", "#EADBC8", "#2B4C7E"]
+  primary: ["#FF5C5C", "#008080", "#F7B801"]
+  accent: ["#1D3557", "#FF5C5C"]
+  ink: "#1E2233"
+linework: Soft slightly textured ink lines with subtle print-plate edge imperfection.
+shading: Layered halftone dot screens and overprinted transparent ink overlaps.
+lighting: Flat graphic color blocks simulating warm ambient studio light.
+texture: Tactile fibrous cream paper, visible halftone grain, subtle RGB/spot misregistration.
+composition: Editorial poster layouts, balanced asymmetric framing, bold geometric negative space.
+character_rendering: Stylized expressive proportions, spot-color hair and garment accents, clean silhouettes.
+background_rendering: Layered silkscreen color shapes, minimal crisp line landmarks.
+camera_preferences:
+  dialogue: gentle_drift
+  suspense: slow_zoom_in
+  action: snap_zoom_shake
+  emotional: slow_drift_hold
+  establishing: gentle_pan
+transition_preferences:
+  default: wipe_fade
+  action: ink_flash
+  cold_open: register_glitch
+prompt_modifiers:
+  positive: "risograph print illustration, limited spot color inks, halftone dots, warm cream paper texture, slight ink misregistration, indie zine style"
+  negative: "glossy 3d, photorealistic, neon chrome, muddy darks, blurry, watermark, text"
+post_process:
+  grain: 12
+  contrast: 1.12
+  saturation: 1.10
+  halftone: true
+  vignette: 0.15
