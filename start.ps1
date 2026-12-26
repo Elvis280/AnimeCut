@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     One-command launcher for AnimeCut v2 (Script -> Local Motion-Comic MP4).
 
@@ -67,7 +67,7 @@ if (-not (Test-Path $ProjDb)) {
     & $Py @createArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } else {
-    Write-Host "`n[1/2] Project '$ProjectName' already exists — resuming incomplete stages..." -ForegroundColor Yellow
+    Write-Host "`n[1/2] Project '$ProjectName' already exists - resuming incomplete stages..." -ForegroundColor Yellow
 }
 
 Write-Host "`n[2/2] Running pipeline (analyze -> characters -> storyboard -> generate -> render -> export)..." -ForegroundColor Yellow
