@@ -11,17 +11,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from animecut.core.config import get_logger
-from animecut.core.media import get_vram_status
+from animecut.core.media import get_vram_status, load_font as _font
 from animecut.templates.registry import compose_prompt, hex_to_rgb, load_template
 
 logger = get_logger("visual_gen")
-
-
-def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for p in (r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf"):
-        if Path(p).exists():
-            return ImageFont.truetype(p, size)
-    return ImageFont.load_default()
 
 
 def _apply_halftone(img: Image.Image, step: int = 12) -> Image.Image:
@@ -135,6 +128,45 @@ def render_procedural_panel(
     return out_path
 
 
+def load_local_sd15_pipeline(model_path: str | Path, cfg: dict[str, Any] | None = None):
+    """Shared local SD 1.5 FP16 loader (attention slicing + VAE slicing + CPU offload). No cloud fallback."""
+    try:
+        import torch
+        from diffusers import StableDiffusionPipeline
+    except ImportError as exc:
+        raise RuntimeError(
+            "Local 'diffusers' backend requested, but diffusers/transformers/accelerate are not installed. "
+            "Use .venv_gpu or --backend procedural."
+        ) from exc
+
+    cfg = cfg or {}
+    mp = Path(model_path)
+    if not mp.exists():
+        raise FileNotFoundError(
+            f"Local SD 1.5 model directory not found at '{mp}'. "
+            "No silent cloud fallback is performed."
+        )
+
+    logger.info("Diffusers VRAM status: %s", get_vram_status())
+    dtype = torch.float16 if (torch.cuda.is_available() and cfg.get("torch_dtype", "float16") == "float16") else torch.float32
+    pipe = StableDiffusionPipeline.from_pretrained(
+        str(mp),
+        dtype=dtype,
+        variant="fp16" if dtype == torch.float16 else None,
+        local_files_only=True,
+        safety_checker=None,
+    )
+    if cfg.get("attention_slicing", True):
+        pipe.enable_attention_slicing()
+    if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_slicing"):
+        pipe.vae.enable_slicing()
+    if torch.cuda.is_available() and cfg.get("cpu_offload", True):
+        pipe.enable_model_cpu_offload()
+    elif torch.cuda.is_available():
+        pipe.to("cuda")
+    return pipe
+
+
 def _generate_with_diffusers(
     shot: dict[str, Any],
     characters: list[dict[str, Any]],
@@ -142,34 +174,8 @@ def _generate_with_diffusers(
     out_path: Path,
     cfg: dict[str, Any],
 ) -> Path:
-    """Optional local Stable Diffusion 1.5 pipeline (FP16, attention slicing, CPU offload). Never uses cloud APIs."""
-    try:
-        import torch
-        from diffusers import StableDiffusionPipeline
-    except ImportError as exc:
-        raise RuntimeError(
-            "Local 'diffusers' backend requested, but diffusers/transformers/accelerate are not installed. "
-            "Use --backend procedural or install local SD 1.5 dependencies first."
-        ) from exc
-
-    model_path = cfg.get("model_path", "models/sd15_local")
-    if not Path(model_path).exists():
-        raise FileNotFoundError(
-            f"Local SD 1.5 model directory not found at '{model_path}'. "
-            "No silent cloud fallback is performed."
-        )
-
-    vram = get_vram_status()
-    logger.info("Diffusers VRAM status: %s", vram)
-    dtype = torch.float16 if (torch.cuda.is_available() and cfg.get("torch_dtype") == "float16") else torch.float32
-
-    pipe = StableDiffusionPipeline.from_pretrained(model_path, torch_dtype=dtype, local_files_only=True)
-    if cfg.get("attention_slicing", True):
-        pipe.enable_attention_slicing()
-    if torch.cuda.is_available() and cfg.get("cpu_offload", True):
-        pipe.enable_sequential_cpu_offload()
-    elif torch.cuda.is_available():
-        pipe.to("cuda")
+    """Optional local Stable Diffusion 1.5 generation using the shared offline loader."""
+    pipe = load_local_sd15_pipeline(cfg.get("model_path", "models/sd15_local"), cfg)
 
     char_map = {c["char_id"]: c for c in characters}
     id_prompt = "; ".join(

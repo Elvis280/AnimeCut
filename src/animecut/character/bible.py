@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from animecut.core.media import load_font as _font
 from animecut.templates.registry import hex_to_rgb, load_template
 
 
@@ -20,13 +21,6 @@ def _char_color_signature(char_id: str) -> tuple[int, int, int]:
     g = 80 + (digest[1] % 165)
     b = 80 + (digest[2] % 165)
     return (r, g, b)
-
-
-def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for p in (r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf"):
-        if Path(p).exists():
-            return ImageFont.truetype(p, size)
-    return ImageFont.load_default()
 
 
 def _draw_stylized_portrait(

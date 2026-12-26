@@ -1,9 +1,10 @@
-# Local generated projects, models, outputs, logs
+# Local generated projects, models, outputs, logs, validation artifacts
 projects/
 output/
 models/
 assets/
 logs/
+validation/
 
 # Legacy user media folders (kept untouched on disk, never committed)
 raw videos/
@@ -31,12 +32,13 @@ style reference/
 *.db-shm
 *.log
 
-# Python & tests
+# Python, venvs & tests
 __pycache__/
 *.py[cod]
 .pytest_cache/
 *.egg-info/
 .venv/
+.venv_gpu/
 venv/
 .env
 .DS_Store
