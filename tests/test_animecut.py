@@ -100,9 +100,46 @@ def test_end_to_end_pipeline_and_resume():
         resumed = orch.run_resume(pid)
         assert resumed == {}
 
-        # Verify EDL JSON artifact exists and matches shot count
+        # Verify EDL JSON artifact exists, matches shot count, and A/V duration stays in sync
         edl_data = json.loads((pdir / "edl.json").read_text(encoding="utf-8"))
         assert len(edl_data["segments"]) == sb["shots"]
+        assert abs(qa["duration_sec"] - edl_data["total_duration_sec"]) <= 1.5
+
+        # Stress-test mid-stage interruption & recovery: delete ONLY shot_0003 image
+        img1 = pdir / "assets" / "images" / "shot_0001.png"
+        img3 = pdir / "assets" / "images" / "shot_0003.png"
+        mtime1_before = img1.stat().st_mtime_ns
+        img3.unlink()
+        orch.run_generate(pid, backend="procedural")
+        assert img3.exists(), "Missing shot_0003 should have been regenerated"
+        assert img1.stat().st_mtime_ns == mtime1_before, "Completed shot_0001 must NOT be regenerated!"
     finally:
         shutil.rmtree(pdir, ignore_errors=True)
         out_mp4.unlink(missing_ok=True)
+
+
+def test_script_coverage_and_flashback_tracking():
+    script = (
+        "INT. HALLWAY - DAY\n"
+        "REN: We must protect the seal.\n\n"
+        "INT. VILLAGE (FLASHBACK) - NIGHT\n"
+        "Years ago, the sky burned crimson.\n"
+        "MIRA: Promise me you'll return.\n"
+    )
+    res = analyze_script(script, use_ollama=False)
+    assert res["coverage"]["ok"] is True
+    assert res["coverage"]["script_dialogue_count"] == 2
+    assert res["coverage"]["preserved_count"] == 2
+    assert res["scenes"][1].is_flashback is True
+    assert res["scenes"][1].narrative_purpose == "flashback"
+
+
+def test_token_aware_clip_budgeting():
+    from animecut.visual_generation.conditioning import CLIPPromptBudgeter
+    b = CLIPPromptBudgeter(ROOT_DIR / "models" / "sd15_local")
+    identity = "Ren, young man, messy midnight black hair, amber eyes, cheek scar, dark coat, crimson scarf"
+    scene = "dynamic action pose slashing forward with glowing sword in heavy rain with sparks and lightning across ruined bridge"
+    style = "modern anime illustration, crisp cel shading, expressive linework, dramatic rim lighting, high detail, masterpiece key visual, cinematic lighting, vibrant colors"
+    prompt, tok = b.budget(identity, scene, style)
+    assert tok <= 75, f"Prompt exceeded CLIP budget: {tok}"
+    assert "Ren" in prompt and "slashing" in prompt

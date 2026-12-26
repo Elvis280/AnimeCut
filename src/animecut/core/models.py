@@ -27,6 +27,8 @@ class SceneNode:
     intensity_score: float = 0.0
     is_action: bool = False
     is_climax: bool = False
+    is_flashback: bool = False
+    chronological_order: int = 0
     characters: list[str] = field(default_factory=list)
     dialogue: list[DialogueLine] = field(default_factory=list)
     style_id: str | None = None

@@ -26,6 +26,7 @@ TENSE_WORDS = {
     "danger", "warning", "trap", "last", "final", "goodbye", "shatter",
 }
 CALM_WORDS = {"morning", "breeze", "smile", "peace", "quiet", "warm", "soft", "gentle", "rest", "sky", "rain"}
+FLASHBACK_WORDS = {"flashback", "years ago", "memory", "memories", "remembers", "earlier", "back then", "long ago", "childhood"}
 STOP_SPEAKERS = {
     "INT", "EXT", "SCENE", "CUT", "FADE", "ACT", "THE", "AND", "BUT", "CHAPTER",
     "LOCATION", "TIME", "TITLE", "NARRATOR_NOTE", "TRANSITION", "NOTE",
@@ -139,6 +140,7 @@ def parse_script_to_scenes(script_text: str) -> list[SceneNode]:
 
         joined = "\n".join(body_lines)
         score, is_action, emotion = _score_intensity(joined, dialogue)
+        is_flashback = any(kw in f"{title} {joined}".lower() for kw in FLASHBACK_WORDS)
         scenes.append(
             SceneNode(
                 scene_id=f"scene_{idx + 1:03d}",
@@ -150,6 +152,8 @@ def parse_script_to_scenes(script_text: str) -> list[SceneNode]:
                 emotional_tone=emotion,
                 intensity_score=score,
                 is_action=is_action,
+                is_flashback=is_flashback,
+                chronological_order=-1 if is_flashback else idx,
                 characters=speakers,
                 dialogue=dialogue,
             )
@@ -159,7 +163,9 @@ def parse_script_to_scenes(script_text: str) -> list[SceneNode]:
     if scenes:
         max_idx = max(range(len(scenes)), key=lambda i: scenes[i].intensity_score)
         for i, sc in enumerate(scenes):
-            if i == 0:
+            if sc.is_flashback:
+                sc.narrative_purpose = "flashback"
+            elif i == 0:
                 sc.narrative_purpose = "setup"
             elif i == len(scenes) - 1:
                 sc.narrative_purpose = "resolution"
@@ -174,6 +180,24 @@ def parse_script_to_scenes(script_text: str) -> list[SceneNode]:
                 sc.narrative_purpose = "progression"
 
     return scenes
+
+
+def validate_script_coverage(script_text: str, scenes: list[SceneNode]) -> dict[str, Any]:
+    """Verify every dialogue line from the original script is preserved in parsed scenes."""
+    expected: list[str] = []
+    for ln in script_text.splitlines():
+        dm = DIALOGUE_RE.match(ln.strip())
+        if dm and dm.group(1).strip().upper() not in STOP_SPEAKERS:
+            expected.append(dm.group(2).strip().strip('"'))
+
+    preserved = {dl.text.strip() for sc in scenes for dl in sc.dialogue}
+    missing = [line for line in expected if line not in preserved]
+    return {
+        "ok": len(missing) == 0,
+        "script_dialogue_count": len(expected),
+        "preserved_count": len(expected) - len(missing),
+        "missing_lines": missing,
+    }
 
 
 def extract_characters(scenes: list[SceneNode]) -> list[CharacterProfile]:
@@ -271,10 +295,12 @@ def analyze_script(script_text: str, use_ollama: bool = False, model: str = "qwe
     scenes = parse_script_to_scenes(script_text)
     characters = extract_characters(scenes)
     cold_open = select_cold_open_scene(scenes)
+    coverage = validate_script_coverage(script_text, scenes)
     llm_used = enrich_with_ollama(scenes, model=model) if use_ollama else False
     return {
         "scenes": scenes,
         "characters": characters,
         "cold_open_scene_id": cold_open.scene_id if cold_open else None,
+        "coverage": coverage,
         "llm_enriched": llm_used,
     }

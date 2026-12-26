@@ -76,14 +76,17 @@ def run_analyze(project_id: str, use_ollama: bool = False) -> dict[str, Any]:
     db.save_scenes([s.to_dict() for s in res["scenes"]])
     db.save_characters([c.to_dict() for c in res["characters"]])
     db.set_meta("cold_open_scene_id", res["cold_open_scene_id"])
+    db.set_meta("script_coverage", res["coverage"])
     db.set_stage(
         "analyzed", "done",
-        f"{len(res['scenes'])} scenes, {len(res['characters'])} characters, cold_open={res['cold_open_scene_id']}",
+        f"{len(res['scenes'])} scenes, {len(res['characters'])} characters, cold_open={res['cold_open_scene_id']}, "
+        f"dialogue_preserved={res['coverage']['preserved_count']}/{res['coverage']['script_dialogue_count']}",
     )
     return {
         "scenes": len(res["scenes"]),
         "characters": len(res["characters"]),
         "cold_open_scene_id": res["cold_open_scene_id"],
+        "coverage": res["coverage"],
         "llm_enriched": res["llm_enriched"],
     }
 
@@ -137,8 +140,8 @@ def run_generate(project_id: str, backend: str | None = None) -> dict[str, Any]:
 
     for sh in shots:
         out_img = img_dir / f"{sh['shot_id']}.png"
-        generate_shot_image(sh, chars, out_img, backend=chosen_backend, diffusers_cfg=img_cfg.get("diffusers"))
-        sh["image_path"] = str(out_img)
+        gres = generate_shot_image(sh, chars, out_img, backend=chosen_backend, diffusers_cfg=img_cfg.get("diffusers"))
+        sh["image_path"] = gres.image_path
         generated_imgs += 1
 
         # Consistency check & continuity log
@@ -146,7 +149,10 @@ def run_generate(project_id: str, backend: str | None = None) -> dict[str, Any]:
         sh["consistency_score"] = ver["score"]
         sh["approved"] = ver["approved"]
         for cid in sh.get("character_ids", []):
-            db.log_continuity(cid, sh["shot_id"], ver["score"], ver["status"], ver["notes"])
+            db.log_continuity(
+                cid, sh["shot_id"], ver["score"], ver["status"],
+                f"{ver['notes']} | cond={gres.conditioned} cached={gres.cached} tok={gres.token_count}",
+            )
 
         # Local voiceover / audio caching
         out_wav = aud_dir / f"{sh['shot_id']}.wav"
@@ -154,8 +160,9 @@ def run_generate(project_id: str, backend: str | None = None) -> dict[str, Any]:
         sh["audio_path"] = str(wav_path)
         sh["duration_sec"] = actual_dur
         generated_aud += 1
+        # Checkpoint each shot immediately so interrupted runs never lose completed work
+        db.save_shots([sh])
 
-    db.save_shots(shots)
     db.set_stage("generated", "done", f"{generated_imgs} images ({chosen_backend}), {generated_aud} audio clips")
     return {"images": generated_imgs, "audio": generated_aud, "backend": chosen_backend}
 
