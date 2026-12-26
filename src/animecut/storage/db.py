@@ -127,7 +127,7 @@ class ProjectDB:
             for c in chars:
                 conn.execute(
                     "INSERT INTO characters (char_id, name, identity_json, approved, updated_at) VALUES (?, ?, ?, ?, ?) "
-                    "ON CONFLICT(char_id) DO UPDATE SET name=excluded.name, identity_json=excluded.identity_json, updated_at=excluded.updated_at",
+                    "ON CONFLICT(char_id) DO UPDATE SET name=excluded.name, identity_json=excluded.identity_json, approved=excluded.approved, updated_at=excluded.updated_at",
                     (c["char_id"], c["name"], json.dumps(c), int(c.get("approved", 0)), _now()),
                 )
 

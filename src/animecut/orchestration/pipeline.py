@@ -9,7 +9,8 @@ from typing import Any
 
 from animecut.animation.motion import animate_shot_to_clip
 from animecut.audio.engine import synthesize_shot_audio
-from animecut.character.bible import generate_character_references
+from animecut.character.bible import approve_characters, generate_character_references
+from animecut.character.state_engine import save_character_states, track_character_arcs
 from animecut.consistency.verifier import verify_shot_consistency
 from animecut.core.config import (
     OUTPUT_DIR,
@@ -76,19 +77,27 @@ def run_analyze(project_id: str, use_ollama: bool = False) -> dict[str, Any]:
     db.save_scenes([s.to_dict() for s in res["scenes"]])
     db.save_characters([c.to_dict() for c in res["characters"]])
     db.set_meta("cold_open_scene_id", res["cold_open_scene_id"])
+    db.set_meta("script_coverage", res["coverage"])
     db.set_stage(
         "analyzed", "done",
-        f"{len(res['scenes'])} scenes, {len(res['characters'])} characters, cold_open={res['cold_open_scene_id']}",
+        f"{len(res['scenes'])} scenes, {len(res['characters'])} characters, cold_open={res['cold_open_scene_id']}, "
+        f"dialogue_preserved={res['coverage']['preserved_count']}/{res['coverage']['script_dialogue_count']}",
     )
     return {
         "scenes": len(res["scenes"]),
         "characters": len(res["characters"]),
         "cold_open_scene_id": res["cold_open_scene_id"],
+        "coverage": res["coverage"],
         "llm_enriched": res["llm_enriched"],
     }
 
 
-def run_characters(project_id: str, all_templates: bool = False) -> dict[str, Any]:
+def run_characters(
+    project_id: str,
+    all_templates: bool = False,
+    backend: str = "procedural",
+    auto_approve: bool = False,
+) -> dict[str, Any]:
     pdir, db = open_project(project_id)
     chars = db.get_characters()
     if not chars:
@@ -96,10 +105,24 @@ def run_characters(project_id: str, all_templates: bool = False) -> dict[str, An
     tpl_id = db.get_meta("template_id", "anime")
     style_mode = db.get_meta("style_mode", "single_style")
     tpl_ids = list_templates() if (all_templates or style_mode == "multi_style") else [tpl_id]
-    updated = generate_character_references(pdir, chars, tpl_ids)
+    dcfg = load_models_config().get("image_generation", {}).get("diffusers", {})
+    updated = generate_character_references(
+        pdir, chars, tpl_ids, backend=backend, diffusers_cfg=dcfg, auto_approve=auto_approve
+    )
     db.save_characters(updated)
-    db.set_stage("characters", "done", f"{len(updated)} character sheet(s) across styles={tpl_ids}")
-    return {"characters": len(updated), "styles": tpl_ids}
+    n_app = sum(1 for c in updated if c.get("approved"))
+    db.set_stage("characters", "done", f"{len(updated)} character sheet(s), approved={n_app}/{len(updated)}, backend={backend}")
+    return {"characters": len(updated), "approved": n_app, "styles": tpl_ids, "backend": backend}
+
+
+def run_approve_characters(project_id: str, char_id: str | None = None) -> dict[str, Any]:
+    pdir, db = open_project(project_id)
+    chars = db.get_characters()
+    updated = approve_characters(pdir, chars, char_id=char_id)
+    db.save_characters(updated)
+    n_app = sum(1 for c in updated if c.get("approved"))
+    db.set_stage("characters_approved", "done" if n_app == len(updated) else "partial", f"{n_app}/{len(updated)} approved")
+    return {"approved": n_app, "total": len(updated)}
 
 
 def run_storyboard(project_id: str) -> dict[str, Any]:
@@ -112,24 +135,42 @@ def run_storyboard(project_id: str) -> dict[str, Any]:
     style_mode = db.get_meta("style_mode", "single_style")
     cold_open_id = db.get_meta("cold_open_scene_id")
 
-    shots = build_storyboard(scenes, chars, cold_open_id, template_id=tpl_id, style_mode=style_mode)
+    # Track persistent chronological character arcs & save character_states.json
+    char_states = track_character_arcs(scenes, chars)
+    save_character_states(pdir, char_states)
+
+    shots = build_storyboard(
+        scenes, chars, cold_open_id,
+        template_id=tpl_id, style_mode=style_mode, character_states=char_states,
+    )
     db.save_shots([s.to_dict() for s in shots])
     total_est = round(sum(s.duration_sec for s in shots), 2)
+    unique_shot_types = sorted({s.shot_type for s in shots})
     (pdir / "storyboard.json").write_text(json.dumps([s.to_dict() for s in shots], indent=2), encoding="utf-8")
-    db.set_stage("storyboard", "done", f"{len(shots)} shots, est_duration={total_est}s")
-    return {"shots": len(shots), "estimated_duration_sec": total_est}
+    db.set_stage("storyboard", "done", f"{len(shots)} shots, {len(unique_shot_types)} shot types, est={total_est}s")
+    return {"shots": len(shots), "unique_shot_types": unique_shot_types, "estimated_duration_sec": total_est}
 
 
-def run_generate(project_id: str, backend: str | None = None) -> dict[str, Any]:
+def run_generate(project_id: str, backend: str | None = None, require_approval: bool = True) -> dict[str, Any]:
     pdir, db = open_project(project_id)
     shots = db.get_shots()
     chars = db.get_characters()
     if not shots:
         raise RuntimeError("No storyboard shots found. Run 'animecut storyboard' first.")
+    if require_approval and chars:
+        unapproved = [c["char_id"] for c in chars if not c.get("approved")]
+        if unapproved:
+            raise RuntimeError(
+                f"Unapproved character design(s): {unapproved}. "
+                f"Review canonical sheets in projects/{project_id}/characters/ and run 'python cli.py approve {project_id}'."
+            )
     models_cfg = load_models_config()
     img_cfg = models_cfg.get("image_generation", {})
     chosen_backend = backend or img_cfg.get("default_backend", "procedural")
     tts_cfg = models_cfg.get("tts", {})
+
+    char_states_path = pdir / "character_states.json"
+    char_states = json.loads(char_states_path.read_text(encoding="utf-8")) if char_states_path.exists() else {}
 
     img_dir = pdir / "assets" / "images"
     aud_dir = pdir / "assets" / "audio"
@@ -137,8 +178,8 @@ def run_generate(project_id: str, backend: str | None = None) -> dict[str, Any]:
 
     for sh in shots:
         out_img = img_dir / f"{sh['shot_id']}.png"
-        generate_shot_image(sh, chars, out_img, backend=chosen_backend, diffusers_cfg=img_cfg.get("diffusers"))
-        sh["image_path"] = str(out_img)
+        gres = generate_shot_image(sh, chars, out_img, backend=chosen_backend, diffusers_cfg=img_cfg.get("diffusers"))
+        sh["image_path"] = gres.image_path
         generated_imgs += 1
 
         # Consistency check & continuity log
@@ -146,16 +187,26 @@ def run_generate(project_id: str, backend: str | None = None) -> dict[str, Any]:
         sh["consistency_score"] = ver["score"]
         sh["approved"] = ver["approved"]
         for cid in sh.get("character_ids", []):
-            db.log_continuity(cid, sh["shot_id"], ver["score"], ver["status"], ver["notes"])
+            db.log_continuity(
+                cid, sh["shot_id"], ver["score"], ver["status"],
+                f"{ver['notes']} | cond={gres.conditioned} cached={gres.cached} tok={gres.token_count}",
+            )
 
-        # Local voiceover / audio caching
+        # Resolve current character arc state for dialogue performance synthesis
+        spk = sh.get("dialogue_speaker")
+        st_for_spk = None
+        if spk and spk in char_states:
+            st_for_spk = next((x for x in char_states[spk] if x["scene_id"] == sh["scene_id"]), None)
+
+        # Local voiceover / audio caching (fingerprint-invalidated on emotion/line change)
         out_wav = aud_dir / f"{sh['shot_id']}.wav"
-        wav_path, actual_dur = synthesize_shot_audio(sh, chars, out_wav, tts_cfg=tts_cfg)
+        wav_path, actual_dur = synthesize_shot_audio(sh, chars, out_wav, tts_cfg=tts_cfg, character_state=st_for_spk)
         sh["audio_path"] = str(wav_path)
         sh["duration_sec"] = actual_dur
         generated_aud += 1
+        # Checkpoint each shot immediately so interrupted runs never lose completed work
+        db.save_shots([sh])
 
-    db.save_shots(shots)
     db.set_stage("generated", "done", f"{generated_imgs} images ({chosen_backend}), {generated_aud} audio clips")
     return {"images": generated_imgs, "audio": generated_aud, "backend": chosen_backend}
 

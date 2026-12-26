@@ -39,6 +39,12 @@ def main(argv: list[str] | None = None) -> None:
     p_ch = sub.add_parser("characters", help="Generate Character Bible & style-specific references")
     p_ch.add_argument("project_id")
     p_ch.add_argument("--all-templates", action="store_true")
+    p_ch.add_argument("--backend", choices=["procedural", "diffusers"], default="procedural")
+    p_ch.add_argument("--auto-approve", action="store_true")
+
+    p_ap = sub.add_parser("approve", help="Approve generated character designs before full story generation")
+    p_ap.add_argument("project_id")
+    p_ap.add_argument("--character", default=None, help="Specific char_id (default: approve all)")
 
     p_sb = sub.add_parser("storyboard", help="Generate shot-by-shot storyboard (cold open + full story)")
     p_sb.add_argument("project_id")
@@ -76,7 +82,11 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "analyze":
         print(json.dumps(orch.run_analyze(args.project_id, use_ollama=args.ollama), indent=2))
     elif args.cmd == "characters":
-        print(json.dumps(orch.run_characters(args.project_id, all_templates=args.all_templates), indent=2))
+        print(json.dumps(orch.run_characters(
+            args.project_id, all_templates=args.all_templates, backend=args.backend, auto_approve=args.auto_approve
+        ), indent=2))
+    elif args.cmd == "approve":
+        print(json.dumps(orch.run_approve_characters(args.project_id, char_id=args.character), indent=2))
     elif args.cmd == "storyboard":
         print(json.dumps(orch.run_storyboard(args.project_id), indent=2))
     elif args.cmd == "generate":

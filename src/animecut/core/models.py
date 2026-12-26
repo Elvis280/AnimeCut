@@ -27,6 +27,8 @@ class SceneNode:
     intensity_score: float = 0.0
     is_action: bool = False
     is_climax: bool = False
+    is_flashback: bool = False
+    chronological_order: int = 0
     characters: list[str] = field(default_factory=list)
     dialogue: list[DialogueLine] = field(default_factory=list)
     style_id: str | None = None
@@ -39,9 +41,10 @@ class SceneNode:
 class CharacterProfile:
     char_id: str
     name: str
+    aliases: list[str] = field(default_factory=list)
     age_appearance: str = "young adult"
-    facial_structure: str = "expressive defined features"
-    hair_style: str = "distinct silhouette"
+    facial_structure: str = "defined expressive features"
+    hair_style: str = "distinct layered silhouette"
     hair_color: str = "dark"
     eye_features: str = "sharp expressive eyes"
     skin_tone: str = "unspecified"
@@ -50,15 +53,20 @@ class CharacterProfile:
     clothing_default: str = "signature layered outfit"
     accessories: list[str] = field(default_factory=list)
     personality: str = "determined"
+    motivations: str = "unspecified"
+    fears: str = "unspecified"
     relationships: dict[str, str] = field(default_factory=dict)
-    voice_id: str = "default"
+    inferred_fields: list[str] = field(default_factory=list)
+    voice_id: str = "voice_0"
     canonical_refs: dict[str, str] = field(default_factory=dict)
     style_refs: dict[str, dict[str, str]] = field(default_factory=dict)
+    approved: bool = False
 
     def immutable_identity_prompt(self) -> str:
-        marks = ", ".join(self.distinctive_marks) if self.distinctive_marks else "no scars"
+        marks = ", ".join(self.distinctive_marks) if self.distinctive_marks else "no distinctive scars"
+        skin = f"{self.skin_tone} skin, " if self.skin_tone and self.skin_tone != "unspecified" else ""
         return (
-            f"{self.name}, {self.age_appearance}, {self.facial_structure}, "
+            f"{self.name}, {self.age_appearance}, {skin}{self.facial_structure}, "
             f"{self.hair_color} {self.hair_style}, {self.eye_features}, "
             f"{self.body_proportions}, {marks}"
         )
@@ -81,6 +89,13 @@ class StoryboardShot:
     pose: str
     emotional_tone: str
     visual_description: str
+    facial_expression: str = "neutral"
+    environment: str = ""
+    foreground: str = ""
+    background: str = ""
+    lighting: str = "cinematic natural light"
+    focal_point: str = "subject"
+    composition: str = "rule of thirds"
     dialogue_speaker: str | None = None
     dialogue_text: str | None = None
     duration_sec: float = 3.0
@@ -92,6 +107,9 @@ class StoryboardShot:
     audio_path: str | None = None
     clip_path: str | None = None
     consistency_score: float | None = None
+    generation_fingerprint: str | None = None
+    validation_status: str = "pending"
+    validation_notes: str = ""
     approved: bool = False
 
     def to_dict(self) -> dict[str, Any]:
