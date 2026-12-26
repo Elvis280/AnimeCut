@@ -169,6 +169,9 @@ def run_generate(project_id: str, backend: str | None = None, require_approval: 
     chosen_backend = backend or img_cfg.get("default_backend", "procedural")
     tts_cfg = models_cfg.get("tts", {})
 
+    char_states_path = pdir / "character_states.json"
+    char_states = json.loads(char_states_path.read_text(encoding="utf-8")) if char_states_path.exists() else {}
+
     img_dir = pdir / "assets" / "images"
     aud_dir = pdir / "assets" / "audio"
     generated_imgs, generated_aud = 0, 0
@@ -189,9 +192,15 @@ def run_generate(project_id: str, backend: str | None = None, require_approval: 
                 f"{ver['notes']} | cond={gres.conditioned} cached={gres.cached} tok={gres.token_count}",
             )
 
-        # Local voiceover / audio caching
+        # Resolve current character arc state for dialogue performance synthesis
+        spk = sh.get("dialogue_speaker")
+        st_for_spk = None
+        if spk and spk in char_states:
+            st_for_spk = next((x for x in char_states[spk] if x["scene_id"] == sh["scene_id"]), None)
+
+        # Local voiceover / audio caching (fingerprint-invalidated on emotion/line change)
         out_wav = aud_dir / f"{sh['shot_id']}.wav"
-        wav_path, actual_dur = synthesize_shot_audio(sh, chars, out_wav, tts_cfg=tts_cfg)
+        wav_path, actual_dur = synthesize_shot_audio(sh, chars, out_wav, tts_cfg=tts_cfg, character_state=st_for_spk)
         sh["audio_path"] = str(wav_path)
         sh["duration_sec"] = actual_dur
         generated_aud += 1

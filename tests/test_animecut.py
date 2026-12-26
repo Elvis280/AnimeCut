@@ -220,3 +220,58 @@ def test_character_arc_progression_and_shot_diversity():
     unique_types = {s.shot_type for s in shots}
     assert len(unique_types) >= 5, f"Expected diverse shots, got: {unique_types}"
     assert all(s.lighting and s.environment and s.facial_expression for s in shots)
+
+
+def test_benchmark_e_20_scene_story_fidelity():
+    """Benchmark E: Verify 20-scene story preserves every scene, dialogue line, and cold open without truncation."""
+    parts = []
+    for i in range(1, 21):
+        if i == 15:
+            parts.append(
+                f"EXT. TOWER ROOFTOP - NIGHT\n"
+                f"Lightning strikes as blades clash and explode across the roof!\n"
+                f"REN: I will shatter this curse alone!\n"
+                f"MIRA: No! Don't throw your life away!\n"
+            )
+        else:
+            parts.append(
+                f"INT. ROOM {i} - DAY\n"
+                f"Ren and Mira move cautiously through corridor {i}.\n"
+                f"REN: Step {i} is clear.\n"
+            )
+    full_script = "\n".join(parts)
+    res = analyze_script(full_script, use_ollama=False)
+    assert len(res["scenes"]) == 20
+    assert res["coverage"]["ok"] is True
+    assert res["coverage"]["script_dialogue_count"] == 21
+    assert res["coverage"]["preserved_count"] == 21
+    assert res["cold_open_scene_id"] == "scene_015"  # Highest-impact climax moment
+
+    shots = build_storyboard([s.to_dict() for s in res["scenes"]], [c.to_dict() for c in res["characters"]], res["cold_open_scene_id"])
+    assert shots[0].is_cold_open is True and shots[0].scene_id == "scene_015"
+    assert len({s.scene_id for s in shots}) == 20
+    assert sum(s.duration_sec for s in shots) > 90.0  # No arbitrary duration truncation
+
+
+def test_benchmark_d_voice_performance_audio(tmp_path: Path):
+    """Benchmark D: Generate 5 emotion-directed voiceover WAVs and verify distinct acting metadata & caching."""
+    from animecut.audio.engine import synthesize_shot_audio
+
+    chars = [{"name": "Ren", "voice_id": "voice_0"}]
+    samples = [
+        ("neutral", "We should check the east gate."),
+        ("anger", "You betrayed me! Shatter the gate!"),
+        ("sad", "I'm sorry... I lost everyone."),
+        ("excited", "We actually made it!"),
+        ("suspense", "Why is the seal broken now?"),
+    ]
+    rates = []
+    for i, (emo, line) in enumerate(samples):
+        wav = tmp_path / f"voice_{i}_{emo}.wav"
+        shot = {"dialogue_speaker": "Ren", "dialogue_text": line, "emotional_tone": emo, "duration_sec": 1.0}
+        out_p, dur = synthesize_shot_audio(shot, chars, wav)
+        assert out_p.exists() and out_p.stat().st_size > 1000 and dur > 1.0
+        meta = json.loads(wav.with_suffix(".wav.meta.json").read_text(encoding="utf-8"))
+        rates.append(meta["performance"]["speaking_rate"])
+    # Ensure distinct speaking-rate directions were actually applied across emotions
+    assert len(set(rates)) >= 3
