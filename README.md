@@ -79,15 +79,26 @@ AnimeCut/
 
 ---
 
-## Local Hardware & Model Compatibility Notes
+## Local Hardware & Verified SD 1.5 Benchmarks
 
-Detected on this machine:
-- **GPU**: NVIDIA GeForce RTX 3050 Laptop GPU (`4096 MB` VRAM) — FFmpeg **`h264_nvenc` works**.
-- **PyTorch**: Currently installed as **`torch 2.16.0+cpu`** (`CUDA: False`). To enable local Stable Diffusion 1.5 (`--backend diffusers`), install CUDA-enabled PyTorch + `diffusers`/`transformers`/`accelerate` and place local SD 1.5 weights under `models/sd15_local/`.
-- **Image Generation Backends**:
-  - `procedural` *(default until local SD weights are installed)*: 100% local, deterministic, template-styled motion-comic panels using canonical Character Bible references.
-  - `diffusers`: Local SD 1.5 pipeline with FP16, attention slicing, sequential CPU offload, and `local_files_only=True` — **never silently falls back to cloud APIs**.
-- **Local TTS**: Uses **Piper** if installed with `.onnx` voice models under `models/piper/`, otherwise falls back automatically to built-in offline **Windows `System.Speech.Synthesis` (SAPI)** with per-character voice selection.
+Measured on **NVIDIA GeForce RTX 3050 Laptop GPU (`4096 MB` VRAM)** with **`.venv_gpu`** (Python 3.12, `torch 2.14.1+cu126`, `diffusers 0.43.0`, offline FP16 weights cached in `models/sd15_local/`):
+
+- **Model Load (`FP16` + attention/VAE slicing + `model_cpu_offload`)**: **`1.07s`**
+- **`txt2img` (`512×640`, 20 steps)**: **`16.09s`**, peak VRAM **`2138.9 MB`** (52% of 4 GB)
+- **`img2img` (`512×640`, 20 steps)**: **`7.06s–7.84s`**, peak VRAM **`2303.4 MB`** (56% of 4 GB; ~1.7 GB headroom)
+- **All 4 templates** (`anime`, `graphic_noir`, `risograph`, `super_flat`) render distinctly from the same seed & reference.
+- **FFmpeg Encoding**: `h264_nvenc` verified active on RTX 3050.
+- **Prompt Budgeting**: `compose_prompt()` now caps prompts to stay within CLIP's 77-token budget (prioritizing character identity + scene action before template modifiers).
+
+### Run the Real SD 1.5 GPU Validation
+```powershell
+.venv_gpu\Scripts\python.exe scripts/validate_sd15.py
+```
+
+### Current Known Limitations
+- **`img2img` pose lock**: Pixel-space `img2img` conditioning preserves identity across shots, but keeps poses close to the front-bust reference. **Next step**: Add **IP-Adapter** cross-attention conditioning for true pose freedom with consistent faces/outfits, plus an anime-tuned SD 1.5 checkpoint.
+- **Character consistency check**: Uses reference verification + HSV continuity (not face-ID recognition yet).
+- **Local TTS**: Uses **Piper** if `.onnx` models are placed in `models/piper/`, otherwise offline **Windows `System.Speech.Synthesis` (SAPI)** with per-character voice selection.
 - **Local LLM (optional)**: Uses installed **Ollama** (`qwen2.5:7b`) when `--ollama` is passed; deterministic parser works completely offline without it.
 
 ---

@@ -41,10 +41,15 @@ def hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
     return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
 
 
-def compose_prompt(template: dict[str, Any], base_scene_prompt: str, identity_prompt: str = "") -> tuple[str, str]:
-    """Combine template modifiers, immutable character identity, and scene description."""
+def compose_prompt(
+    template: dict[str, Any], base_scene_prompt: str, identity_prompt: str = "", max_words: int = 62
+) -> tuple[str, str]:
+    """Combine template modifiers, immutable character identity, and scene description within CLIP's ~77-token budget."""
     mods = template.get("prompt_modifiers", {})
-    parts = [mods.get("positive", ""), identity_prompt, base_scene_prompt]
-    positive = ", ".join(p.strip() for p in parts if p and p.strip())
+    parts = [identity_prompt, base_scene_prompt, mods.get("positive", "")]
+    joined = ", ".join(p.strip() for p in parts if p and p.strip())
+    words = joined.split()
+    if len(words) > max_words:
+        joined = " ".join(words[:max_words]).rstrip(",;")
     negative = str(mods.get("negative", "")).strip()
-    return positive, negative
+    return joined, negative

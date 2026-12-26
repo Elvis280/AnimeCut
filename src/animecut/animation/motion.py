@@ -11,14 +11,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from animecut.core.media import check_nvenc, ffmpeg_bin
-
-
-def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for p in (r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf"):
-        if Path(p).exists():
-            return ImageFont.truetype(p, size)
-    return ImageFont.load_default()
+from animecut.core.media import check_nvenc, ffmpeg_bin, load_font as _font
 
 
 def _wrap_text(text: str, max_chars: int = 34) -> list[str]:

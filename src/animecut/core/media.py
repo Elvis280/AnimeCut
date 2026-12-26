@@ -84,6 +84,15 @@ def probe_media(path: str | Path) -> dict[str, Any]:
     }
 
 
+def load_font(size: int):
+    """Shared local font loader (Windows Segoe UI Bold / Arial Bold fallback)."""
+    from PIL import ImageFont
+    for candidate in (r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf"):
+        if Path(candidate).exists():
+            return ImageFont.truetype(candidate, size)
+    return ImageFont.load_default()
+
+
 def get_vram_status() -> dict[str, Any]:
     """Query NVIDIA VRAM via nvidia-smi if present; safe no-op otherwise."""
     if not shutil.which("nvidia-smi"):
