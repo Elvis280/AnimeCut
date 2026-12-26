@@ -10,6 +10,7 @@ from typing import Any
 from animecut.animation.motion import animate_shot_to_clip
 from animecut.audio.engine import synthesize_shot_audio
 from animecut.character.bible import approve_characters, generate_character_references
+from animecut.character.state_engine import save_character_states, track_character_arcs
 from animecut.consistency.verifier import verify_shot_consistency
 from animecut.core.config import (
     OUTPUT_DIR,
@@ -134,12 +135,20 @@ def run_storyboard(project_id: str) -> dict[str, Any]:
     style_mode = db.get_meta("style_mode", "single_style")
     cold_open_id = db.get_meta("cold_open_scene_id")
 
-    shots = build_storyboard(scenes, chars, cold_open_id, template_id=tpl_id, style_mode=style_mode)
+    # Track persistent chronological character arcs & save character_states.json
+    char_states = track_character_arcs(scenes, chars)
+    save_character_states(pdir, char_states)
+
+    shots = build_storyboard(
+        scenes, chars, cold_open_id,
+        template_id=tpl_id, style_mode=style_mode, character_states=char_states,
+    )
     db.save_shots([s.to_dict() for s in shots])
     total_est = round(sum(s.duration_sec for s in shots), 2)
+    unique_shot_types = sorted({s.shot_type for s in shots})
     (pdir / "storyboard.json").write_text(json.dumps([s.to_dict() for s in shots], indent=2), encoding="utf-8")
-    db.set_stage("storyboard", "done", f"{len(shots)} shots, est_duration={total_est}s")
-    return {"shots": len(shots), "estimated_duration_sec": total_est}
+    db.set_stage("storyboard", "done", f"{len(shots)} shots, {len(unique_shot_types)} shot types, est={total_est}s")
+    return {"shots": len(shots), "unique_shot_types": unique_shot_types, "estimated_duration_sec": total_est}
 
 
 def run_generate(project_id: str, backend: str | None = None, require_approval: bool = True) -> dict[str, Any]:

@@ -173,3 +173,50 @@ def test_fingerprint_cache_invalidation_and_multifactor_verifier(tmp_path: Path)
     assert "color_continuity" in ver["metrics"]
     assert "edge_structure" in ver["metrics"]
     assert "style_palette" in ver["metrics"]
+
+
+def test_character_arc_progression_and_shot_diversity():
+    from animecut.character.state_engine import track_character_arcs
+    from animecut.audio.performance import interpret_dialogue_line
+
+    story = (
+        "INT. HALLWAY - DAY\n"
+        "REN: Who goes there? Is this a trap?\n\n"
+        "EXT. RAINY COURTYARD - NIGHT\n"
+        "Heavy rain pours across the courtyard.\n"
+        "REN: I'm sorry... I lost them.\n\n"
+        "EXT. BRIDGE - NIGHT\n"
+        "Shadows attack and blades clash! Blood stains the stone.\n"
+        "REN: No! I will shatter this gate!\n\n"
+        "INT. GATE - DAWN\n"
+        "REN: We must keep moving.\n\n"
+        "INT. SANCTUARY - DAWN\n"
+        "Warm golden light fills the hall.\n"
+        "REN: We made it.\n"
+    )
+    an = analyze_script(story, use_ollama=False)
+    scenes = [s.to_dict() for s in an["scenes"]]
+    chars = [c.to_dict() for c in an["characters"]]
+
+    timelines = track_character_arcs(scenes, chars)
+    ren_arc = timelines["Ren"]
+    assert len(ren_arc) == 5
+    # Verify physical state evolves from story (rain -> battle-damaged + injury) without losing name/id
+    assert ren_arc[1]["clothing_condition"] == "rain-soaked"
+    assert ren_arc[2]["clothing_condition"] == "battle-damaged"
+    assert "minor battle injury" in ren_arc[2]["injuries"]
+    assert ren_arc[-1]["development_stage"] == "resolved"
+
+    # Verify dialogue performance produces distinct acting directives across emotions
+    p_anger = interpret_dialogue_line("Ren", "You betrayed me! Die!", "anger", {"confidence": 0.7, "emotional_intensity": 0.9})
+    p_sad = interpret_dialogue_line("Ren", "I'm sorry I lost you.", "sad", {"confidence": 0.4, "emotional_intensity": 0.6})
+    p_susp = interpret_dialogue_line("Ren", "Why are you hiding in the dark?", "suspense", {"confidence": 0.5, "emotional_intensity": 0.6})
+    assert p_anger.delivery_style == "shouting" and p_anger.speaking_rate > p_sad.speaking_rate
+    assert p_sad.delivery_style == "soft_somber" and p_sad.pitch_direction == "falling"
+    assert p_susp.delivery_style == "tense_whisper"
+
+    # Verify storyboard produces diverse shot types (no repetitive close-up/medium spam)
+    shots = build_storyboard(scenes, chars, an["cold_open_scene_id"], template_id="anime", character_states=timelines)
+    unique_types = {s.shot_type for s in shots}
+    assert len(unique_types) >= 5, f"Expected diverse shots, got: {unique_types}"
+    assert all(s.lighting and s.environment and s.facial_expression for s in shots)
