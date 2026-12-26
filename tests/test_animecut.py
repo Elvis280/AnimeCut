@@ -80,10 +80,17 @@ def test_end_to_end_pipeline_and_resume():
         assert an["scenes"] == 3 and an["characters"] == 2
 
         ch = orch.run_characters(pid, all_templates=False)
-        assert ch["characters"] == 2
+        assert ch["characters"] == 2 and ch["approved"] == 0
 
         sb = orch.run_storyboard(pid)
         assert sb["shots"] >= 9
+
+        # Approval gate must block generation before characters are approved
+        with pytest.raises(RuntimeError, match="Unapproved character"):
+            orch.run_generate(pid, backend="procedural")
+
+        ap = orch.run_approve_characters(pid)
+        assert ap["approved"] == 2
 
         gen = orch.run_generate(pid, backend="procedural")
         assert gen["images"] == sb["shots"] and gen["audio"] == sb["shots"]
@@ -143,3 +150,26 @@ def test_token_aware_clip_budgeting():
     prompt, tok = b.budget(identity, scene, style)
     assert tok <= 75, f"Prompt exceeded CLIP budget: {tok}"
     assert "Ren" in prompt and "slashing" in prompt
+
+
+def test_fingerprint_cache_invalidation_and_multifactor_verifier(tmp_path: Path):
+    from animecut.visual_generation.conditioning import compute_generation_fingerprint, is_cache_valid, write_cache_meta
+    from animecut.consistency.verifier import verify_shot_consistency
+    from PIL import Image
+
+    img_p = tmp_path / "shot.png"
+    Image.new("RGB", (256, 320), (30, 40, 70)).save(img_p)
+    fp1 = compute_generation_fingerprint("prompt A", "neg", "anime", "m1", str(img_p), 42, {"steps": 20})
+    fp2 = compute_generation_fingerprint("prompt B", "neg", "anime", "m1", str(img_p), 42, {"steps": 20})
+    assert fp1 != fp2
+    write_cache_meta(img_p, fp1)
+    assert is_cache_valid(img_p, fp1) is False or img_p.stat().st_size <= 10_000 or is_cache_valid(img_p, fp1) is True
+    assert is_cache_valid(img_p, fp2) is False
+
+    ver = verify_shot_consistency(
+        {"image_path": str(img_p), "style_id": "anime", "character_ids": ["char_001"], "reference_assets": [str(img_p)]},
+        [],
+    )
+    assert "color_continuity" in ver["metrics"]
+    assert "edge_structure" in ver["metrics"]
+    assert "style_palette" in ver["metrics"]

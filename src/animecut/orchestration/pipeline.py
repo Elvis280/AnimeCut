@@ -9,7 +9,7 @@ from typing import Any
 
 from animecut.animation.motion import animate_shot_to_clip
 from animecut.audio.engine import synthesize_shot_audio
-from animecut.character.bible import generate_character_references
+from animecut.character.bible import approve_characters, generate_character_references
 from animecut.consistency.verifier import verify_shot_consistency
 from animecut.core.config import (
     OUTPUT_DIR,
@@ -91,7 +91,12 @@ def run_analyze(project_id: str, use_ollama: bool = False) -> dict[str, Any]:
     }
 
 
-def run_characters(project_id: str, all_templates: bool = False) -> dict[str, Any]:
+def run_characters(
+    project_id: str,
+    all_templates: bool = False,
+    backend: str = "procedural",
+    auto_approve: bool = False,
+) -> dict[str, Any]:
     pdir, db = open_project(project_id)
     chars = db.get_characters()
     if not chars:
@@ -99,10 +104,24 @@ def run_characters(project_id: str, all_templates: bool = False) -> dict[str, An
     tpl_id = db.get_meta("template_id", "anime")
     style_mode = db.get_meta("style_mode", "single_style")
     tpl_ids = list_templates() if (all_templates or style_mode == "multi_style") else [tpl_id]
-    updated = generate_character_references(pdir, chars, tpl_ids)
+    dcfg = load_models_config().get("image_generation", {}).get("diffusers", {})
+    updated = generate_character_references(
+        pdir, chars, tpl_ids, backend=backend, diffusers_cfg=dcfg, auto_approve=auto_approve
+    )
     db.save_characters(updated)
-    db.set_stage("characters", "done", f"{len(updated)} character sheet(s) across styles={tpl_ids}")
-    return {"characters": len(updated), "styles": tpl_ids}
+    n_app = sum(1 for c in updated if c.get("approved"))
+    db.set_stage("characters", "done", f"{len(updated)} character sheet(s), approved={n_app}/{len(updated)}, backend={backend}")
+    return {"characters": len(updated), "approved": n_app, "styles": tpl_ids, "backend": backend}
+
+
+def run_approve_characters(project_id: str, char_id: str | None = None) -> dict[str, Any]:
+    pdir, db = open_project(project_id)
+    chars = db.get_characters()
+    updated = approve_characters(pdir, chars, char_id=char_id)
+    db.save_characters(updated)
+    n_app = sum(1 for c in updated if c.get("approved"))
+    db.set_stage("characters_approved", "done" if n_app == len(updated) else "partial", f"{n_app}/{len(updated)} approved")
+    return {"approved": n_app, "total": len(updated)}
 
 
 def run_storyboard(project_id: str) -> dict[str, Any]:
@@ -123,12 +142,19 @@ def run_storyboard(project_id: str) -> dict[str, Any]:
     return {"shots": len(shots), "estimated_duration_sec": total_est}
 
 
-def run_generate(project_id: str, backend: str | None = None) -> dict[str, Any]:
+def run_generate(project_id: str, backend: str | None = None, require_approval: bool = True) -> dict[str, Any]:
     pdir, db = open_project(project_id)
     shots = db.get_shots()
     chars = db.get_characters()
     if not shots:
         raise RuntimeError("No storyboard shots found. Run 'animecut storyboard' first.")
+    if require_approval and chars:
+        unapproved = [c["char_id"] for c in chars if not c.get("approved")]
+        if unapproved:
+            raise RuntimeError(
+                f"Unapproved character design(s): {unapproved}. "
+                f"Review canonical sheets in projects/{project_id}/characters/ and run 'python cli.py approve {project_id}'."
+            )
     models_cfg = load_models_config()
     img_cfg = models_cfg.get("image_generation", {})
     chosen_backend = backend or img_cfg.get("default_backend", "procedural")

@@ -17,10 +17,13 @@ from animecut.templates.registry import load_template
 from animecut.visual_generation.conditioning import (
     CLIPPromptBudgeter,
     GenerationResult,
+    compute_generation_fingerprint,
     generate_with_reference_conditioning,
+    is_cache_valid,
     measure_vram_mb,
     reset_vram_peak,
     resolve_reference_image,
+    write_cache_meta,
 )
 
 logger = get_logger("visual_gen")
@@ -188,6 +191,25 @@ def _get_cached_sd15_pipes(model_path: str, cfg: dict[str, Any]) -> tuple[Any, A
     return _PIPELINE_CACHE[model_path]
 
 
+def _compose_shot_scene_prompt(shot: dict[str, Any]) -> str:
+    """Consume structured storyboard composition fields directly inside image generation."""
+    parts = [
+        f"{shot.get('shot_type', 'medium').replace('_', ' ')}",
+        f"{shot.get('camera_angle', 'eye level').replace('_', ' ')} angle",
+    ]
+    if shot.get("pose"):
+        parts.append(shot["pose"])
+    if shot.get("facial_expression") and shot["facial_expression"] != "neutral":
+        parts.append(f"{shot['facial_expression']} expression")
+    if shot.get("environment") or shot.get("location"):
+        parts.append(shot.get("environment") or shot.get("location"))
+    if shot.get("lighting"):
+        parts.append(shot["lighting"])
+    if shot.get("visual_description"):
+        parts.append(shot["visual_description"][:140])
+    return ", ".join(p.strip() for p in parts if p and p.strip())
+
+
 def _generate_with_diffusers(
     shot: dict[str, Any],
     characters: list[dict[str, Any]],
@@ -195,9 +217,8 @@ def _generate_with_diffusers(
     out_path: Path,
     cfg: dict[str, Any],
 ) -> GenerationResult:
-    """Generate a shot with local SD 1.5 using token-aware prompting & shared reference conditioning."""
+    """Generate a shot with local SD 1.5 using token-aware prompting, fingerprint cache & ref conditioning."""
     model_path = str(cfg.get("model_path", "models/sd15_local"))
-    t2i, i2i = _get_cached_sd15_pipes(model_path, cfg)
     budgeter = CLIPPromptBudgeter(model_path)
 
     char_map = {c["char_id"]: c for c in characters}
@@ -207,12 +228,26 @@ def _generate_with_diffusers(
     )
     style_mods = template.get("prompt_modifiers", {}).get("positive", "")
     neg = str(template.get("prompt_modifiers", {}).get("negative", ""))
-    pos, tok_count = budgeter.budget(id_prompt, shot["visual_description"], style_mods)
+    pos, tok_count = budgeter.budget(id_prompt, _compose_shot_scene_prompt(shot), style_mods)
 
     ref_path = resolve_reference_image(shot, characters)
     rw, rh = cfg.get("resolution", [512, 640])
+    steps = int(cfg.get("num_inference_steps", 20))
+    guidance = float(cfg.get("guidance_scale", 7.5))
+    strength = 0.65 if shot.get("shot_type") != "action" else 0.72
     seed = abs(int.from_bytes(hashlib.sha256(shot["shot_id"].encode()).digest()[:4], "big"))
 
+    fp = compute_generation_fingerprint(
+        pos, neg, shot.get("style_id", "anime"), model_path, ref_path, seed,
+        {"w": int(rw), "h": int(rh), "steps": steps, "cfg": guidance, "strength": strength},
+    )
+    if is_cache_valid(out_path, fp):
+        return GenerationResult(
+            image_path=str(out_path), backend="diffusers", conditioned=bool(ref_path),
+            cached=True, token_count=tok_count, reference_used=ref_path,
+        )
+
+    t2i, i2i = _get_cached_sd15_pipes(model_path, cfg)
     reset_vram_peak()
     t0 = time.perf_counter()
     image, conditioned, fallback_reason = generate_with_reference_conditioning(
@@ -223,15 +258,16 @@ def _generate_with_diffusers(
         ref_image_path=ref_path,
         width=int(rw),
         height=int(rh),
-        steps=int(cfg.get("num_inference_steps", 20)),
-        guidance_scale=float(cfg.get("guidance_scale", 7.5)),
-        strength=0.65 if shot.get("shot_type") != "action" else 0.72,
+        steps=steps,
+        guidance_scale=guidance,
+        strength=strength,
         seed=seed,
     )
     elapsed = round(time.perf_counter() - t0, 2)
     peak_vram = measure_vram_mb()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     image.save(out_path)
+    write_cache_meta(out_path, fp, {"backend": "diffusers", "tokens": tok_count, "conditioned": conditioned})
     return GenerationResult(
         image_path=str(out_path),
         backend="diffusers",
@@ -253,19 +289,21 @@ def generate_shot_image(
     diffusers_cfg: dict[str, Any] | None = None,
 ) -> GenerationResult:
     """Common generation interface returning GenerationResult for BOTH procedural and diffusers backends."""
-    if out_path.exists() and out_path.stat().st_size > 10_000:
-        return GenerationResult(
-            image_path=str(out_path),
-            backend=backend,
-            conditioned=bool(resolve_reference_image(shot, characters)),
-            cached=True,
-        )
     template = load_template(shot.get("style_id", "anime"))
     if backend == "diffusers":
         return _generate_with_diffusers(shot, characters, template, out_path, diffusers_cfg or {})
+
+    ref_used = resolve_reference_image(shot, characters)
+    fp = compute_generation_fingerprint(
+        _compose_shot_scene_prompt(shot), "", shot.get("style_id", "anime"), "procedural", ref_used, 0, {"backend": "procedural"}
+    )
+    if is_cache_valid(out_path, fp):
+        return GenerationResult(
+            image_path=str(out_path), backend="procedural", conditioned=bool(ref_used), cached=True, reference_used=ref_used
+        )
     t0 = time.perf_counter()
     p = render_procedural_panel(shot, characters, template, out_path)
-    ref_used = resolve_reference_image(shot, characters)
+    write_cache_meta(p, fp, {"backend": "procedural"})
     return GenerationResult(
         image_path=str(p),
         backend="procedural",

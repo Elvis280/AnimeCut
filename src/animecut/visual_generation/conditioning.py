@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -14,6 +16,47 @@ from animecut.core.config import get_logger
 logger = get_logger("conditioning")
 
 CLIP_MAX_TOKENS = 75  # Reserve 2 tokens for BOS/EOS inside SD 1.5 CLIP's 77-token window
+
+
+def compute_generation_fingerprint(
+    prompt: str,
+    negative_prompt: str,
+    style_id: str,
+    model_path: str,
+    ref_image_path: str | None,
+    seed: int,
+    params: dict[str, Any],
+) -> str:
+    """Version-aware cache key: invalidates shot automatically if ref, prompt, style, model, or seed changes."""
+    ref_hash = "none"
+    if ref_image_path and Path(ref_image_path).exists():
+        ref_hash = hashlib.sha256(Path(ref_image_path).read_bytes()).hexdigest()[:16]
+    payload = {
+        "prompt": prompt,
+        "negative": negative_prompt,
+        "style_id": style_id,
+        "model_path": model_path,
+        "ref_hash": ref_hash,
+        "seed": seed,
+        "params": params,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+
+
+def is_cache_valid(image_path: Path, expected_fingerprint: str) -> bool:
+    meta_path = image_path.with_suffix(".meta.json")
+    if not image_path.exists() or image_path.stat().st_size <= 10_000 or not meta_path.exists():
+        return False
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        return meta.get("fingerprint") == expected_fingerprint
+    except Exception:
+        return False
+
+
+def write_cache_meta(image_path: Path, fingerprint: str, extra: dict[str, Any] | None = None) -> None:
+    meta = {"fingerprint": fingerprint, **(extra or {})}
+    image_path.with_suffix(".meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
 
 @dataclass
